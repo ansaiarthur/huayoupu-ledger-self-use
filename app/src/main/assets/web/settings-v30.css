@@ -32,6 +32,8 @@
 #settings .step b{width:22px;height:22px;font-size:14px;margin-bottom:4px}
 #settings .shake-runtime{flex:none;min-height:35px;margin:7px 0 -4px;padding:5px;color:#617e9d;font-size:11px;border:0;background:none}
 #settings .shake-runtime .permission:before{content:'ⓘ ';color:#839fbd}
+#settings .tap-recognition>p{max-width:100%}
+#settings .tap-recognition h2{max-width:100%}
 #settings .account-preferences{flex:.8 0 159px;display:flex;flex-direction:column;margin:0;padding:0 16px;overflow:visible}
 #settings .account-preferences>button{flex:1;display:flex;align-items:center;gap:14px;min-height:53px;width:100%;padding:14px 0;font-size:14px;text-align:left;border-bottom:1px solid #e9edf3;border-radius:0;background:none}
 #settings .account-preferences>button:last-child{border:0}
