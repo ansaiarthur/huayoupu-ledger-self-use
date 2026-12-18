@@ -57,7 +57,7 @@ object LedgerCsvExport {
             val refund = bill.refund
             val cells = when (format) {
                 Format.GENERAL -> listOf(at, bill.category, direction, amount, "CNY", bill.merchant,
-                    record.note, record.uid, bill.transactionId.orEmpty(), source(record.capture.source),
+                    record.note, record.uid, bill.transactionId.orEmpty(), source(record.capture.source, record.capture.origin),
                     record.capture.origin, date.format(Date(record.capture.receivedAt)),
                     if (bill.timeExplicit) "交易时间" else "识别时间", refund?.let { Money.format(it.originalAmountCents) }.orEmpty(),
                     refund?.let { Money.format(it.refundedCents) }.orEmpty(), refund?.provider.orEmpty(),
@@ -85,7 +85,7 @@ object LedgerCsvExport {
         if (value.startsWith("'") || value.trimStart().firstOrNull() in listOf('=', '+', '-', '@') || value.startsWith('\t') ||
             value.startsWith('\r') || value.startsWith('\n')) "'$value" else value
 
-    private fun source(value: Source): String = when (value) {
+    private fun source(value: Source, origin: String = ""): String = if (origin.startsWith("tap:")) "敲一敲" else when (value) {
         Source.OCR -> "屏幕识别"
         Source.IMAGE -> "图片导入"
         Source.SMS -> "短信识别"

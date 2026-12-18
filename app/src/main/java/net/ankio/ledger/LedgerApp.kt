@@ -62,6 +62,7 @@ class LedgerApp : Application() {
     val captureQueue by lazy { net.ankio.ledger.capture.PaymentRecognitionQueue(this) }
     val executionLog by lazy { ExecutionLog(this) }
     val channels by lazy { ChannelSettings(this) }
+    val tapRecognition by lazy { net.ankio.ledger.selfuse.tap.TapRecognitionSettings(this) }
     val shakeRuntime by lazy { net.ankio.ledger.capture.ShakeRuntime(this) }
     val captureHealth by lazy { net.ankio.ledger.capture.CaptureHealth(this) }
     val recognitionSession by lazy { RecognitionSession(this) }

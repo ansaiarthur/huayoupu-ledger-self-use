@@ -93,6 +93,7 @@ open class ScreenCaptureService:AccessibilityService() {
         if(Build.VERSION.SDK_INT>=33)cacheMode=if(runCatching { setCacheEnabled(false) }.getOrDefault(false))"disabled" else "disable_failed"
         current=this
         CaptureRuntime.attach(this)
+        net.ankio.ledger.selfuse.tap.TapGestureMonitor.attach(this)
         CaptureRuntime.refreshHealth()
         // The OS may rebind accessibility while our Activity is closed after reclaiming
         // the process. Restore only previously enabled capture, without requiring an app visit.
@@ -351,6 +352,7 @@ open class ScreenCaptureService:AccessibilityService() {
         captureServiceStopped();knownWindows.clear()
         ledger.captureHealth.suspendForMissingPermission()
         CaptureRuntime.detach(this)
+        net.ankio.ledger.selfuse.tap.TapGestureMonitor.detach(this)
         if(current===this)current=null
         ledger.changed()
     }

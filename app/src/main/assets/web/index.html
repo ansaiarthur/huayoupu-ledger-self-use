@@ -332,17 +332,23 @@
       </span>
      </button>
     </section>
-    <section class="shake tap-recognition" aria-label="敲击识别">
+    <section class="shake tap-recognition" aria-label="敲一敲识别">
      <h2>
-      敲击识别
-      <button aria-checked="false" aria-label="敲击识别" class="switch" data-tap-recognition role="switch">
+      敲一敲识别
+      <button aria-checked="false" aria-label="敲一敲识别" class="switch" data-tap-recognition role="switch">
       </button>
      </h2>
      <p>
-      打开单笔账单详情
+      连击手机背面三次，AI 识别消费信息
       <br/>
-      连击手机背面三次，AI 识别消费信息（与摇一摇识别共用授权）
+      只在你主动三击时截图，截图后本地 OCR；请只在支付或账单详情页三击，不要手输密码时三击
      </p>
+     <div class="tap-sensitivity">
+      <label for="tap-sensitivity-range">灵敏度</label>
+      <input id="tap-sensitivity-range" aria-label="敲一敲识别灵敏度" data-tap-sensitivity-range max="100" min="0" step="5" type="range" value="50"/>
+      <output data-tap-sensitivity-value for="tap-sensitivity-range">50</output>
+      <span class="tap-strength" data-tap-strength role="status"></span>
+     </div>
      <div class="shake-runtime channel-copy" data-tap-recognition-info>
       <span class="permission">
       </span>

@@ -1,0 +1,275 @@
+package net.ankio.ledger.selfuse.tap
+
+import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.Display
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import net.ankio.ledger.LedgerApp
+import net.ankio.ledger.capture.CaptureProcessor
+import net.ankio.ledger.capture.ScreenCaptureService
+import net.ankio.ledger.core.CapturePrivacy
+import net.ankio.ledger.core.PaymentPage
+import net.ankio.ledger.core.Source
+import net.ankio.ledger.data.IngestResult
+import net.ankio.ledger.ledger
+import net.ankio.ledger.ocr.OcrClient
+import net.ankio.ledger.ocr.RecognitionBackend
+import net.ankio.ledger.ocr.RecognitionException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * One back-tap screenshot session: foreground application window -> takeScreenshotOfWindow()
+ * -> HardwareBuffer -> Bitmap -> OcrClient.prepareScreenshot -> tasks.create(Source.IMAGE,
+ * "tap:<pkg>") -> CaptureProcessor.processPrepared(...) -> normal ledger ingest.
+ *
+ * This is the "screenshot smart import" pipeline (Source.IMAGE, origin tap:<pkg>), not the
+ * shake path: it never enters the shake capture entry or page monitor, uses no shake runtime
+ * state, and never reads the shake channel's enabled flag.
+ *
+ * It takes exactly one screenshot per trigger (4 s timeout, no retry/polling), is guarded by
+ * an AtomicBoolean plus a 1.5 s SystemClock.elapsedRealtime() cooldown, and skips pages that
+ * CapturePrivacy.sensitive() classifies as password/verification pages.
+ */
+object TapScreenshotSession {
+    private const val COOLDOWN_MS = 1_500L
+    private const val SCREENSHOT_TIMEOUT_MS = 4_000L
+
+    private val busy = AtomicBoolean(false)
+    @Volatile private var lastTriggerAtMs = 0L
+
+    private class SensitiveContentException : Exception()
+
+    private data class Target(val windowId: Int, val packageName: String, val blocked: Boolean)
+
+    private data class PageScan(
+        val texts: List<String>,
+        val classNames: List<String>,
+        val editable: Boolean,
+        val clipped: Boolean,
+    )
+
+    /** Entry point used by TapGestureMonitor. Returns true when this trigger was accepted. */
+    fun trigger(service: ScreenCaptureService): Boolean {
+        val app = service.ledger
+        if (!app.tapRecognition.enabled) return false
+        val now = SystemClock.elapsedRealtime()
+        if (lastTriggerAtMs != 0L && now - lastTriggerAtMs < COOLDOWN_MS) return false
+        if (!busy.compareAndSet(false, true)) return false
+        lastTriggerAtMs = now
+        app.scope.launch(Dispatchers.Main.immediate) {
+            try { run(service) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { }
+            finally { busy.set(false) }
+        }
+        return true
+    }
+
+    fun trigger(): Boolean = ScreenCaptureService.current?.let(::trigger) ?: false
+
+    /** The screenshot -> OCR -> CaptureProcessor part; exposed for the instrumented regression. */
+    suspend fun processImage(
+        app: LedgerApp,
+        bitmap: Bitmap,
+        packageName: String,
+        client: OcrClient = app.recognizer,
+        taskId: Long = 0L,
+    ): IngestResult {
+        val image = withContext(Dispatchers.Default) { client.prepareScreenshot(bitmap) }
+        val actualTask = if (taskId > 0L) taskId else app.tasks.create(Source.IMAGE, "tap:$packageName")
+        val generation = app.recognitionSession.generation
+        val guarded = OcrClient(app, RecognitionBackend { submitted, onPrepared, stillAllowed, livePaymentAt, expenseOnly, origin ->
+            val result = client.recognizePrepared(
+                image = submitted,
+                onPrepared = onPrepared,
+                stillAllowed = stillAllowed,
+                livePaymentAt = livePaymentAt,
+                expenseOnly = expenseOnly,
+                origin = origin,
+            )
+            if (isSensitiveText(result.rawText)) throw SensitiveContentException()
+            result
+        })
+        return CaptureProcessor(app, guarded).processPrepared(
+            image, Source.IMAGE, "tap:$packageName", actualTask,
+        ) { app.tasks.exists(actualTask) && app.recognitionSession.generation == generation }
+    }
+
+    private suspend fun run(service: ScreenCaptureService) {
+        val app = service.ledger
+        if (!app.tapRecognition.enabled || ScreenCaptureService.current !== service || !isAwake(service)) return
+        val target = inspectTarget(service)
+        if (target == null) {
+            toast(service, "请打开单笔账单详情后，连击手机背面三次")
+            return
+        }
+        if (target.blocked) {
+            toast(service, "当前页面可能包含密码或验证码，已取消截图")
+            return
+        }
+        val taskId = app.tasks.create(Source.IMAGE, "tap:${target.packageName}")
+        app.tasks.diagnose(taskId, "trigger", "tap:${target.packageName}")
+        app.tasks.diagnose(taskId, "window", "${target.packageName}; id=${target.windowId}; tap=true")
+        app.tasks.diagnose(taskId, "stage", "screenshot")
+        app.changed()
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = takeScreenshot(service, target.windowId)
+            val result = processImage(app, bitmap, target.packageName, app.recognizer, taskId)
+            val message = app.tasks.message(taskId).orEmpty()
+            if (message.isNotBlank()) toast(service, message)
+            app.changed()
+        } catch (sensitive: SensitiveContentException) {
+            // Do not keep the picture or the task for a password/verification page.
+            app.tasks.delete(taskId)
+            app.changed()
+            toast(service, "检测到密码或验证码，已取消识别并丢弃截图")
+        } catch (cancelled: CancellationException) {
+            app.tasks.update(taskId, "CANCELLED", "识别已停止，未新增账单")
+            app.changed()
+            throw cancelled
+        } catch (error: Exception) {
+            val message = (error as? RecognitionException)?.userMessage ?: "识别失败，请重试"
+            app.tasks.update(taskId, "FAILED", message)
+            app.changed()
+            toast(service, message)
+        } finally {
+            bitmap?.recycle()
+        }
+    }
+
+    private fun isAwake(service: ScreenCaptureService): Boolean {
+        val power = service.getSystemService(PowerManager::class.java)
+        val keyguard = service.getSystemService(KeyguardManager::class.java)
+        return power?.isInteractive == true && keyguard?.isKeyguardLocked == false
+    }
+
+    private fun inspectTarget(service: ScreenCaptureService): Target? {
+        val windows: List<AccessibilityWindowInfo> = try { service.windows } catch (_: Exception) { return null }
+        try {
+            val candidates = windows.filter {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode
+            }
+            val chosen = candidates.filter { it.isFocused }.maxByOrNull { it.layer }
+                ?: candidates.filter { it.isActive }.maxByOrNull { it.layer }
+                ?: return null
+            val root: AccessibilityNodeInfo = try {
+                if (Build.VERSION.SDK_INT >= 33) chosen.getRoot(0) else chosen.root
+            } catch (_: Exception) { null } ?: return null
+            val pkg = root.packageName?.toString().orEmpty()
+            if (!CapturePrivacy.manualPackageAllowed(pkg)) {
+                root.recycle()
+                return null
+            }
+            val scan = scanPage(root)
+            val page = PaymentPage(
+                packageName = pkg,
+                windowId = chosen.id,
+                activity = (chosen.title?.toString().orEmpty() + " " + scan.classNames.joinToString(" ")).trim(),
+                texts = scan.texts,
+                editable = scan.editable,
+            )
+            // A truncated scan is not a positive sensitive signal: permission pages have
+            // editable/password nodes or sensitive words. Treating every large tree as
+            // sensitive would block ordinary payment detail pages.
+            return Target(chosen.id, pkg, CapturePrivacy.sensitive(page))
+        } finally {
+            windows.forEach { runCatching { it.recycle() } }
+        }
+    }
+
+    /** Bounded tree read only for the privacy gate; it never requires texts.any to be true. */
+    private fun scanPage(root: AccessibilityNodeInfo): PageScan {
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        val texts = mutableListOf<String>()
+        val classNames = mutableListOf<String>()
+        var editable = false
+        var count = 0
+        var chars = 0
+        var clipped = false
+        try {
+            while (queue.isNotEmpty()) {
+                val (node, depth) = queue.removeFirst()
+                try {
+                    count++
+                    if (count > 400 || depth > 64) { clipped = true; break }
+                    if (node.isVisibleToUser) {
+                        if (node.isEditable || node.isPassword) { editable = true; break }
+                        listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).distinct().forEach { text ->
+                            chars += text.length
+                            if (text.isNotBlank() && text.length <= 2048) texts.add(text)
+                        }
+                        node.className?.toString()?.takeIf { it.isNotBlank() }?.let { classNames.add(it) }
+                    }
+                    if (chars > 16000) { clipped = true; break }
+                    val children = node.childCount.coerceAtMost(80)
+                    for (i in 0 until children) node.getChild(i)?.let { queue.add(it to depth + 1) }
+                    if (node.childCount > 80) clipped = true
+                } finally {
+                    node.recycle()
+                }
+            }
+        } finally {
+            queue.forEach { runCatching { it.first.recycle() } }
+        }
+        return PageScan(texts, classNames, editable, clipped)
+    }
+
+    private fun isSensitiveText(rawText: String): Boolean =
+        rawText.isNotBlank() && CapturePrivacy.sensitive(PaymentPage("", 0, "", listOf(rawText), false))
+
+    private suspend fun takeScreenshot(service: ScreenCaptureService, windowId: Int): Bitmap {
+        val bitmap = withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Bitmap> { continuation ->
+                val callback = object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val buffer = result.hardwareBuffer
+                        val image = try {
+                            Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.let { hardware ->
+                                try { hardware.copy(Bitmap.Config.ARGB_8888, false) } finally { hardware.recycle() }
+                            }
+                        } catch (_: Exception) { null } finally { buffer.close() }
+                        if (!continuation.isActive) { image?.recycle(); return }
+                        if (image == null) continuation.resumeWithException(RecognitionException("无法读取截图，请尝试导入截图"))
+                        else continuation.resume(image) { _, value, _ -> value.recycle() }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (!continuation.isActive) return
+                        continuation.resumeWithException(RecognitionException(
+                            if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW)
+                                "当前页面禁止截图，请用 + → 导入截图"
+                            else "当前页面无法截图（系统代码 $errorCode），请尝试导入截图"
+                        ))
+                    }
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= 34) service.takeScreenshotOfWindow(windowId, service.mainExecutor, callback)
+                    else service.takeScreenshot(Display.DEFAULT_DISPLAY, service.mainExecutor, callback)
+                } catch (_: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(RecognitionException("无法获取截图，请检查无障碍状态"))
+                }
+            }
+        }
+        return bitmap ?: throw RecognitionException("系统截图响应超时，请重试")
+    }
+
+    private fun toast(service: ScreenCaptureService, message: String) {
+        runCatching { Toast.makeText(service.applicationContext, message, Toast.LENGTH_SHORT).show() }
+    }
+}

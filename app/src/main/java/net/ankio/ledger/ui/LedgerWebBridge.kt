@@ -139,6 +139,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 put("occurredAt", record.bill.occurredAt)
                 put("state", record.state.name)
                 put("source", record.capture.source.name)
+                put("origin", record.capture.origin)
                 put("paymentProvider", paymentProvider(record.capture) ?: JSONObject.NULL)
                 put("captureMode",if(record.id in pageRecordIds)"page" else "")
                 put("reason", record.reason)
@@ -199,6 +200,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 .put("nextCursor",it.opt("nextCursor")?:JSONObject.NULL) }?:JSONObject.NULL)
             .put("pendingDeletion",app.store.pendingDeletion()?.let { JSONObject().put("id",it.id).put("expiresAt",it.expiresAt) }?:JSONObject.NULL)
             .put("records", records).put("recognitionTasks",tasks).put("channels", channels)
+            .put("tapRecognition", net.ankio.ledger.selfuse.tap.TapGestureMonitor.snapshot(app))
             .put("accounts", accounts).put("customCategories", custom)
             .put("bankOptions",JSONArray().apply { AccountBanks.entries.forEach {
                 put(JSONObject().put("kind",it.kind).put("label",it.label).put("icon",it.icon))
@@ -230,7 +232,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
             .put("merchant",record.bill.merchant).put("category",record.bill.category)
             .put("requiresReimbursement",record.requiresReimbursement).put("accountUid",record.accountUid?:JSONObject.NULL)
             .put("tags",JSONArray(BillTags.encode(record.tags))).put("note",record.note).put("amountCents",record.bill.amountCents?:JSONObject.NULL).put("direction",record.bill.direction?.name?:JSONObject.NULL)
-            .put("occurredAt",record.bill.occurredAt).put("state",record.state.name).put("source",record.capture.source.name)
+            .put("occurredAt",record.bill.occurredAt).put("state",record.state.name).put("source",record.capture.source.name).put("origin",record.capture.origin)
             .put("paymentProvider",paymentProvider(record.capture)?:JSONObject.NULL)
             .put("refund",record.bill.refund?.let { JSONObject().put("provider",it.provider).put("originalAmountCents",it.originalAmountCents).put("refundedCents",it.refundedCents).put("mode",it.mode).put("refundId",it.refundId?:JSONObject.NULL) }?:JSONObject.NULL))
             .put("rawText",record.capture.text).put("history",JSONArray().apply {
@@ -596,6 +598,34 @@ class LedgerWebBridge(private val activity: MainActivity) {
         if (ChannelSettings.Channel.entries.none { it.key == key }) return
         onMain { activity.changeChannel(key, enabled) }
     }
+
+    /** Independent back-tap recognition switch; does not touch ChannelSettings.Channel.OCR. */
+    @JavascriptInterface
+    fun setTapRecognitionEnabled(enabled: Boolean): String = try {
+        app.tapRecognition.enabled = enabled
+        net.ankio.ledger.selfuse.tap.TapGestureMonitor.refresh()
+        if (enabled && !app.channels.permitted(ChannelSettings.Channel.OCR)) {
+            onMain {
+                try {
+                    activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    activity.message("请启用「花有谱 · 页面识别」无障碍服务")
+                } catch (_: Exception) {
+                    activity.message("请在系统设置中启用「花有谱 · 页面识别」无障碍服务")
+                }
+            }
+        }
+        app.changed()
+        JSONObject().put("ok", true).put("enabled", app.tapRecognition.enabled).toString()
+    } catch (e: Exception) { failure("敲一敲识别设置保存失败，请重试").toString() }
+
+    @JavascriptInterface
+    fun setTapRecognitionSensitivity(sensitivity: Int): String = try {
+        app.tapRecognition.sensitivity = sensitivity
+        net.ankio.ledger.selfuse.tap.TapGestureMonitor.refresh()
+        app.changed()
+        JSONObject().put("ok", true).put("sensitivity", app.tapRecognition.sensitivity).toString()
+    } catch (e: Exception) { failure("灵敏度设置保存失败，请重试").toString() }
+
     @JavascriptInterface
     fun configureWechatAuto()=onMain { activity.configureWechatAuto() }
 

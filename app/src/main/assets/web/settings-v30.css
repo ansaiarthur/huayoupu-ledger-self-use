@@ -34,6 +34,12 @@
 #settings .shake-runtime .permission:before{content:'ⓘ ';color:#839fbd}
 #settings .tap-recognition>p{max-width:100%}
 #settings .tap-recognition h2{max-width:100%}
+#settings .tap-sensitivity{display:flex;align-items:center;font-size:12px;color:#4a6384}
+#settings .tap-sensitivity label{margin-right:6px}
+#settings .tap-sensitivity input[type=range]{flex:1;min-width:0;height:30px;margin:0;accent-color:#5b94ff}
+#settings .tap-sensitivity output{min-width:22px;text-align:center;font-size:12px;color:#4a6384}
+#settings .tap-strength{margin-left:auto;font-size:11px;color:#617e9d}
+.large-text #settings .tap-sensitivity{flex-wrap:wrap}
 #settings .account-preferences{flex:.8 0 159px;display:flex;flex-direction:column;margin:0;padding:0 16px;overflow:visible}
 #settings .account-preferences>button{flex:1;display:flex;align-items:center;gap:14px;min-height:53px;width:100%;padding:14px 0;font-size:14px;text-align:left;border-bottom:1px solid #e9edf3;border-radius:0;background:none}
 #settings .account-preferences>button:last-child{border:0}
