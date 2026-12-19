@@ -12,7 +12,7 @@ import kotlin.math.sqrt
  *
  * Signal chain: first-order low-pass gravity estimate -> linear acceleration magnitude ->
  * threshold peak detection -> 70–350 ms peak spacing inside a 700 ms window -> 1.5 s cooldown.
- * [sensitivity] (0–100) only maps to the base peak threshold: 50 -> 1.5 m/s², lower is
+ * [sensitivity] (0–100) only maps to the base peak threshold: 50 -> 0.8 m/s², lower is
  * stricter, higher is more sensitive. A slow noise-floor estimate raises the threshold in
  * noisy environments (noise * [NOISE_FACTOR]).
  */
@@ -142,13 +142,14 @@ class TapGestureDetector(
         private const val NOISE_FACTOR = 2.5f
 
         /**
-         * Sensitivity 0–100 to base threshold. 50 (default) maps to the 1.5 m/s² initial value;
-         * the extremes are 4.0 m/s² (least sensitive) and 0.5 m/s² (most sensitive).
+         * Sensitivity 0–100 to base threshold. The 2026-12-19 device feedback lowered the
+         * range after the original 1.5 m/s² proved too strict for soft back taps:
+         * 0 -> 3.0, 50 -> 0.8, 100 -> 0.3 m/s².
          */
         fun thresholdForSensitivity(sensitivity: Int): Float {
             val value = sensitivity.coerceIn(0, 100).toFloat()
-            return if (value <= 50f) 4.0f + (1.5f - 4.0f) * (value / 50f)
-            else 1.5f + (0.5f - 1.5f) * ((value - 50f) / 50f)
+            return if (value <= 50f) 3.0f + (0.8f - 3.0f) * (value / 50f)
+            else 0.8f + (0.3f - 0.8f) * ((value - 50f) / 50f)
         }
     }
 }

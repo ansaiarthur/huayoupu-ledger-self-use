@@ -64,7 +64,7 @@ class TapGestureDetectorTest {
     }
 
     @Test fun sensitivityMapsToThreshold() {
-        assertEquals(1.5f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
+        assertEquals(0.8f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
         assertTrue(TapGestureDetector.thresholdForSensitivity(100) < TapGestureDetector.thresholdForSensitivity(50))
         assertTrue(TapGestureDetector.thresholdForSensitivity(0) > TapGestureDetector.thresholdForSensitivity(50))
     }
@@ -99,7 +99,7 @@ class TapGestureDetectorTest {
         val detector = TapGestureDetector()
         assertFalse(detector.sample(0L, Float.NaN, 0f, 9.8f))
         assertFalse(detector.sample(5L, 0f, Float.POSITIVE_INFINITY, 9.8f))
-        assertEquals(1.5f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
-        assertTrue(abs(TapGestureDetector.thresholdForSensitivity(100) - 0.5f) < 0.0001f)
+        assertEquals(0.8f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
+        assertTrue(abs(TapGestureDetector.thresholdForSensitivity(100) - 0.3f) < 0.0001f)
     }
 }

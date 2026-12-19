@@ -35,7 +35,7 @@ import kotlin.math.sqrt
  */
 object TapGestureMonitor : SensorEventListener {
     private const val SAMPLING_PERIOD_US = 5_000
-    private const val GYRO_MOVE_THRESHOLD = 1.2f   // rad/s
+    private const val GYRO_MOVE_THRESHOLD = 3.0f   // rad/s; only a genuine large rotation rejects
     private const val GYRO_QUIET_MS = 300L
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -44,6 +44,8 @@ object TapGestureMonitor : SensorEventListener {
     @Volatile private var detector = TapGestureDetector()
     @Volatile private var lastStrength = 0f
     @Volatile private var lastDetectedAt = 0L
+    @Volatile private var peakEventCount = 0L
+    @Volatile private var triggerEventCount = 0L
     private val dispatchGate = AtomicBoolean(false)
     @Volatile private var lastDispatchAtMs = 0L
     private var sensorManager: SensorManager? = null
@@ -183,6 +185,7 @@ object TapGestureMonitor : SensorEventListener {
         lastStrength = detector.lastPeakStrength
         if (detector.lastPeakAtMs != lastPeakMarker) {
             lastPeakMarker = detector.lastPeakAtMs
+            peakEventCount++
             service?.ledger?.changed()
         }
         if (stage) {
@@ -190,6 +193,7 @@ object TapGestureMonitor : SensorEventListener {
             if (now - lastDispatchAtMs < 1_500L || !dispatchGate.compareAndSet(false, true)) return
             lastDispatchAtMs = now
             lastDetectedAt = System.currentTimeMillis()
+            triggerEventCount++
             try { service?.let { TapScreenshotSession.trigger(it) } } finally { dispatchGate.set(false) }
         }
     }
@@ -204,6 +208,8 @@ object TapGestureMonitor : SensorEventListener {
         .put("sensitivity", app.tapRecognition.sensitivity)
         .put("lastStrength", lastStrength.toDouble())
         .put("lastDetectedAt", lastDetectedAt)
+        .put("peakCount", peakEventCount)
+        .put("triggerCount", triggerEventCount)
 
     fun status(app: LedgerApp): String {
         if (!app.tapRecognition.enabled) return "disabled"

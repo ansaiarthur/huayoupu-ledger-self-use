@@ -9,7 +9,6 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,11 +113,11 @@ object TapScreenshotSession {
         if (!app.tapRecognition.enabled || ScreenCaptureService.current !== service || !isAwake(service)) return
         val target = inspectTarget(service)
         if (target == null) {
-            toast(service, "请打开单笔账单详情后，连击手机背面三次")
+            feedback(service, "请打开单笔账单详情后，连击手机背面三次")
             return
         }
         if (target.blocked) {
-            toast(service, "当前页面可能包含密码或验证码，已取消截图")
+            feedback(service, "当前页面可能包含密码或验证码，已取消截图")
             return
         }
         val taskId = app.tasks.create(Source.IMAGE, "tap:${target.packageName}")
@@ -126,18 +125,25 @@ object TapScreenshotSession {
         app.tasks.diagnose(taskId, "window", "${target.packageName}; id=${target.windowId}; tap=true")
         app.tasks.diagnose(taskId, "stage", "screenshot")
         app.changed()
+        service.showQueuedFeedback("正在获取账单截图…", true, null)
         var bitmap: Bitmap? = null
         try {
             bitmap = takeScreenshot(service, target.windowId)
+            service.showQueuedFeedback("正在识别…", true, null)
             val result = processImage(app, bitmap, target.packageName, app.recognizer, taskId)
             val message = app.tasks.message(taskId).orEmpty()
-            if (message.isNotBlank()) toast(service, message)
+            if (message.isNotBlank()) {
+                // Same feedback carrier as the shake path: native live update or result card,
+                // plus the record link so a successful result card can open its saved bill.
+                val recordId = if (message.startsWith("已记账 ¥")) app.tasks.recordId(taskId) else null
+                service.showQueuedFeedback(message, false, recordId)
+            }
             app.changed()
         } catch (sensitive: SensitiveContentException) {
             // Do not keep the picture or the task for a password/verification page.
             app.tasks.delete(taskId)
             app.changed()
-            toast(service, "检测到密码或验证码，已取消识别并丢弃截图")
+            feedback(service, "检测到密码或验证码，已取消识别并丢弃截图")
         } catch (cancelled: CancellationException) {
             app.tasks.update(taskId, "CANCELLED", "识别已停止，未新增账单")
             app.changed()
@@ -146,7 +152,7 @@ object TapScreenshotSession {
             val message = (error as? RecognitionException)?.userMessage ?: "识别失败，请重试"
             app.tasks.update(taskId, "FAILED", message)
             app.changed()
-            toast(service, message)
+            feedback(service, message)
         } finally {
             bitmap?.recycle()
         }
@@ -269,7 +275,7 @@ object TapScreenshotSession {
         return bitmap ?: throw RecognitionException("系统截图响应超时，请重试")
     }
 
-    private fun toast(service: ScreenCaptureService, message: String) {
-        runCatching { Toast.makeText(service.applicationContext, message, Toast.LENGTH_SHORT).show() }
+    private fun feedback(service: ScreenCaptureService, message: String) {
+        runCatching { service.showQueuedFeedback(message, false, null) }
     }
 }
