@@ -12,7 +12,7 @@ import kotlin.math.sqrt
  *
  * Signal chain: first-order low-pass gravity estimate -> linear acceleration magnitude ->
  * threshold peak detection -> 70–350 ms peak spacing inside a 700 ms window -> 1.5 s cooldown.
- * [sensitivity] (0–100) only maps to the base peak threshold: 50 -> 0.8 m/s², lower is
+ * [sensitivity] (0–100) only maps to the base peak threshold: 50 -> 2.5 m/s², lower is
  * stricter, higher is more sensitive. A slow noise-floor estimate raises the threshold in
  * noisy environments (noise * [NOISE_FACTOR]).
  *
@@ -20,7 +20,7 @@ import kotlin.math.sqrt
  *
  * The gravity low-pass used to absorb the tap spike itself: a hard knock pulled the gravity
  * estimate by ~1 m/s² for the next ~100 ms, so the measured "linear acceleration" stayed
- * above the 0.8 m/s² threshold long after the tap. With the old `gap < 70 -> reset` rule
+ * above the then-0.8 m/s² threshold long after the tap. With the old `gap < 70 -> reset` rule
  * that rebound repeatedly restarted the candidate sequence. Soft taps were flaky and
  * *harder* taps were worse (bigger rebound); a leftover candidate could also be completed by
  * one later tap, looking like "one tap triggered".
@@ -30,9 +30,17 @@ import kotlin.math.sqrt
  *     estimate by at most 1.5 m/s², so a sharp tap cannot contaminate it. Slow tilt and
  *     orientation changes are still tracked (their per-sample deviation is far below that).
  *  2. **Quiet gate** ([MIN_QUIET_MS]): a new peak candidate is accepted only when at least
- *     50 ms have passed since the last above-threshold sample. That rejects ringing /
+ *     80 ms have passed since the last above-threshold sample. That rejects ringing /
  *     rebound excursions (they would otherwise be counted as extra taps), instead of the old
  *     "too soon resets the whole sequence" behaviour.
+ *
+ * ### 2026-12-19 late-evening: raise the bar after v3 false triggers
+ *
+ * The v3 diagnostics showed `pick the phone up from a table` producing peak strengths of only
+ * 0.83–1.36 m/s² (22 / 29 triggers within ~20 minutes, `triggerCount`). The 0.8 m/s² default
+ * was far inside normal handling noise. Sensitivity 50 is now 2.5 m/s² and the quiet gate 80
+ * ms. Replaying the recorded peak rings: at 2.5 every observed false sequence disappears,
+ * while a firm tap (pulse amplitude >= 4 m/s²) still completes a triple.
  *
  * Diagnostics: [onEvent] exposes peaks, ignored excursions, sequence restarts/expiries and
  * the final trigger so the exported report can explain a missed or spurious trigger.
@@ -210,7 +218,7 @@ class TapGestureDetector(
         /** Largest per-sample change the gravity estimate may take; keeps tap spikes out. */
         const val GRAVITY_MAX_STEP = 1.5f
         /** Minimum quiet time after the last above-threshold sample before a new peak counts. */
-        const val MIN_QUIET_MS = 50L
+        const val MIN_QUIET_MS = 80L
         private const val GRAVITY_TAU_MS = 250f
         private const val NOISE_FACTOR = 2.5f
 
@@ -222,14 +230,17 @@ class TapGestureDetector(
         const val EVENT_TRIGGER = "triggered"
 
         /**
-         * Sensitivity 0–100 to base threshold. The 2026-12-19 device feedback lowered the
-         * range after the original 1.5 m/s² proved too strict for soft back taps:
-         * 0 -> 3.0, 50 -> 0.8, 100 -> 0.3 m/s².
+         * Sensitivity 0–100 to base threshold.
+         *
+         * 2026-12-19 first feedback lowered the original 1.5 to 50 -> 0.8 m/s², but the v3
+         * diagnostics showed table pick-up / handling noise at 0.83–1.36 m/s² triggering
+         * constantly. The range is raised again, with a firm tap still comfortably above it:
+         * 0 -> 6.0, 50 -> 2.5, 100 -> 1.0 m/s².
          */
         fun thresholdForSensitivity(sensitivity: Int): Float {
             val value = sensitivity.coerceIn(0, 100).toFloat()
-            return if (value <= 50f) 3.0f + (0.8f - 3.0f) * (value / 50f)
-            else 0.8f + (0.3f - 0.8f) * ((value - 50f) / 50f)
+            return if (value <= 50f) 6.0f + (2.5f - 6.0f) * (value / 50f)
+            else 2.5f + (1.0f - 2.5f) * ((value - 50f) / 50f)
         }
     }
 }
