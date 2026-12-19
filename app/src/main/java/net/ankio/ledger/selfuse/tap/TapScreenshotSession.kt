@@ -56,6 +56,13 @@ object TapScreenshotSession {
     private const val MAX_SCAN_NODES = 200
     /** First-screenful checkpoint for the sensitive-label short-circuit. */
     private const val EARLY_SENSITIVE_CHECK_NODES = 60
+    /**
+     * Back-tap submits a smaller image than the 1800 px default: (1280/1800)^2 is about half
+     * the pixels for detection. The 1800 default is untouched for shake, import and automatic
+     * capture. 1280 was chosen after the three-tier accuracy comparison recorded in
+     * 花有谱自用版_开发总文档.md §13; any amount/order-number difference forces a rollback.
+     */
+    private const val TAP_LONGEST_SIDE = 1280
     /** Back-tap only supplements expenses; income stays a deliberate manual action. */
     internal const val EXPENSE_ONLY_MESSAGE = "敲一敲只记录支出，收入请手动记账或导入截图"
 
@@ -104,7 +111,7 @@ object TapScreenshotSession {
         client: OcrClient = app.recognizer,
         taskId: Long = 0L,
     ): IngestResult {
-        val image = withContext(Dispatchers.Default) { client.prepareScreenshot(bitmap) }
+        val image = withContext(Dispatchers.Default) { client.prepareScreenshot(bitmap, TAP_LONGEST_SIDE) }
         val actualTask = if (taskId > 0L) taskId else app.tasks.create(Source.IMAGE, "tap:$packageName")
         val generation = app.recognitionSession.generation
         val guarded = OcrClient(app, RecognitionBackend { submitted, onPrepared, stillAllowed, livePaymentAt, expenseOnly, origin ->
