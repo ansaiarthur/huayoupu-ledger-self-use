@@ -38,13 +38,33 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
     }
     /** Bounded technical outcomes only; never store credentials, response bodies or bill text here. */
     @Synchronized fun diagnose(id:Long,key:String,value:String) {
-        require(key in setOf("window","window_details","stage","icon","icon_details","trigger","timing","decision","capture_context","payment_identity","engine"))
+        require(key in DIAGNOSTIC_KEYS)
         val json=readableDatabase.rawQuery("SELECT diagnostic FROM tasks WHERE id=?",arrayOf(id.toString())).use {
             if(!it.moveToFirst())return
             JSONObject(it.getString(0))
         }
         json.put(key,value.take(500))
         if(key=="stage")app?.executionLog?.event("model","recognition",value.take(80),JSONObject().put("taskId",id))
+        writableDatabase.update("tasks",ContentValues().apply { put("diagnostic",json.toString()) },"id=?",arrayOf(id.toString()))
+    }
+    /**
+     * Write several diagnostic keys in one read-modify-write instead of one per key.
+     *
+     * The back-tap path records trigger/window/stage back to back at task creation; doing that
+     * as three separate read-parse-write cycles of the same row costs measurable time right
+     * after the trigger. The "stage" side effect is preserved for every stage entry.
+     */
+    @Synchronized fun diagnoseAll(id:Long,values:Map<String,String>) {
+        if(values.isEmpty())return
+        require(values.keys.all { it in DIAGNOSTIC_KEYS })
+        val json=readableDatabase.rawQuery("SELECT diagnostic FROM tasks WHERE id=?",arrayOf(id.toString())).use {
+            if(!it.moveToFirst())return
+            JSONObject(it.getString(0))
+        }
+        for((key,value) in values) {
+            json.put(key,value.take(500))
+            if(key=="stage")app?.executionLog?.event("model","recognition",value.take(80),JSONObject().put("taskId",id))
+        }
         writableDatabase.update("tasks",ContentValues().apply { put("diagnostic",json.toString()) },"id=?",arrayOf(id.toString()))
     }
     private var firstSessionTaskId:Long?=null
@@ -189,5 +209,9 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
             update(id,if(resume)"QUEUED" else "FAILED",if(resume)"已恢复截图，等待识别" else "上次识别被系统中断，请重新摇动或导入截图")
         }
     }
-    companion object { val STATUSES=setOf("CAPTURING","QUEUED","RECOGNIZING","SUCCEEDED","REVIEW","FAILED","NO_BILL","DUPLICATE","CANCELLED","SKIPPED") }
+    companion object {
+        val STATUSES=setOf("CAPTURING","QUEUED","RECOGNIZING","SUCCEEDED","REVIEW","FAILED","NO_BILL","DUPLICATE","CANCELLED","SKIPPED")
+        /** Diagnostic keys the task table accepts; anything else is a programming error. */
+        val DIAGNOSTIC_KEYS=setOf("window","window_details","stage","icon","icon_details","trigger","timing","decision","capture_context","payment_identity","engine")
+    }
 }

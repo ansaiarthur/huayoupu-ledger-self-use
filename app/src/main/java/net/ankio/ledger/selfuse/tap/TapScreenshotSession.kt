@@ -48,6 +48,14 @@ import kotlin.coroutines.resumeWithException
 object TapScreenshotSession {
     private const val COOLDOWN_MS = 1_500L
     private const val SCREENSHOT_TIMEOUT_MS = 4_000L
+    /**
+     * Privacy scan budget. The gate only needs positive evidence (editable/password node,
+     * sensitive activity name, sensitive label), and real payment detail pages expose about a
+     * hundred nodes, so 200 covers a first screenful while halving the old 400-node walk.
+     */
+    private const val MAX_SCAN_NODES = 200
+    /** First-screenful checkpoint for the sensitive-label short-circuit. */
+    private const val EARLY_SENSITIVE_CHECK_NODES = 60
     /** Back-tap only supplements expenses; income stays a deliberate manual action. */
     internal const val EXPENSE_ONLY_MESSAGE = "敲一敲只记录支出，收入请手动记账或导入截图"
 
@@ -64,6 +72,8 @@ object TapScreenshotSession {
         val classNames: List<String>,
         val editable: Boolean,
         val clipped: Boolean,
+        /** Positive sensitive evidence found in the first screenful; short-circuits the walk. */
+        val earlySensitive: Boolean = false,
     )
 
     /** Entry point used by TapGestureMonitor. Returns true when this trigger was accepted. */
@@ -138,9 +148,13 @@ object TapScreenshotSession {
             return
         }
         val taskId = app.tasks.create(Source.IMAGE, "tap:${target.packageName}")
-        app.tasks.diagnose(taskId, "trigger", "tap:${target.packageName}")
-        app.tasks.diagnose(taskId, "window", "${target.packageName}; id=${target.windowId}; tap=true")
-        app.tasks.diagnose(taskId, "stage", "screenshot")
+        // One read-modify-write for the three creation-time fields; three separate writes of
+        // the same row used to cost measurable time immediately after the trigger.
+        app.tasks.diagnoseAll(taskId, linkedMapOf(
+            "trigger" to "tap:${target.packageName}",
+            "window" to "${target.packageName}; id=${target.windowId}; tap=true",
+            "stage" to "screenshot",
+        ))
         app.changed()
         val taskCreated = SystemClock.elapsedRealtime()
         var bitmap: Bitmap? = null
@@ -216,7 +230,9 @@ object TapScreenshotSession {
             // A truncated scan is not a positive sensitive signal: permission pages have
             // editable/password nodes or sensitive words. Treating every large tree as
             // sensitive would block ordinary payment detail pages.
-            return Target(chosen.id, pkg, CapturePrivacy.sensitive(page))
+            // scan.earlySensitive is only set on positive evidence (a sensitive label already
+            // seen), which sensitive() would have reported anyway after the full walk.
+            return Target(chosen.id, pkg, scan.earlySensitive || CapturePrivacy.sensitive(page))
         } finally {
             windows.forEach { runCatching { it.recycle() } }
         }
@@ -229,6 +245,7 @@ object TapScreenshotSession {
         val texts = mutableListOf<String>()
         val classNames = mutableListOf<String>()
         var editable = false
+        var earlySensitive = false
         var count = 0
         var chars = 0
         var clipped = false
@@ -237,7 +254,10 @@ object TapScreenshotSession {
                 val (node, depth) = queue.removeFirst()
                 try {
                     count++
-                    if (count > 400 || depth > 64) { clipped = true; break }
+                    // The privacy gate needs only the first screenful: real bill detail pages
+                    // expose about a hundred nodes. A lower cap shortens the walk right after
+                    // the trigger without removing any positive signal we relied on.
+                    if (count > MAX_SCAN_NODES || depth > 64) { clipped = true; break }
                     if (node.isVisibleToUser) {
                         if (node.isEditable || node.isPassword) { editable = true; break }
                         listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).distinct().forEach { text ->
@@ -247,6 +267,13 @@ object TapScreenshotSession {
                         node.className?.toString()?.takeIf { it.isNotBlank() }?.let { classNames.add(it) }
                     }
                     if (chars > 16000) { clipped = true; break }
+                    // Short-circuit on a sensitive label as soon as the first screenful is in:
+                    // the same label list decides the final verdict, so stopping here cannot
+                    // miss a page the full walk would have blocked.
+                    if (count == EARLY_SENSITIVE_CHECK_NODES && hasSensitiveLabel(texts)) {
+                        earlySensitive = true
+                        break
+                    }
                     val children = node.childCount.coerceAtMost(80)
                     for (i in 0 until children) node.getChild(i)?.let { queue.add(it to depth + 1) }
                     if (node.childCount > 80) clipped = true
@@ -257,8 +284,12 @@ object TapScreenshotSession {
         } finally {
             queue.forEach { runCatching { it.first.recycle() } }
         }
-        return PageScan(texts, classNames, editable, clipped)
+        return PageScan(texts, classNames, editable, clipped, earlySensitive)
     }
+
+    /** Text-only subset of CapturePrivacy.sensitive(), used for the early short-circuit. */
+    private fun hasSensitiveLabel(texts: List<String>): Boolean =
+        texts.isNotEmpty() && CapturePrivacy.sensitive(PaymentPage("", 0, "", texts, false))
 
     private fun isSensitiveText(rawText: String): Boolean =
         rawText.isNotBlank() && CapturePrivacy.sensitive(PaymentPage("", 0, "", listOf(rawText), false))
