@@ -58,7 +58,20 @@ object TapGestureMonitor : SensorEventListener {
         if (key == null || key == TapRecognitionSettings.KEY_ENABLED || key == TapRecognitionSettings.KEY_SENSITIVITY) refresh()
     }
     private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) { refresh() }
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refresh()
+            // USER_PRESENT can arrive a moment before KeyguardManager reports the keyguard
+            // as unlocked. Re-read state shortly after, otherwise the listener stays idle
+            // until the next unrelated settings change.
+            if (intent?.action == Intent.ACTION_USER_PRESENT || intent?.action == Intent.ACTION_SCREEN_ON) {
+                mainHandler.postDelayed({ refreshLocked() }, 400)
+            }
+        }
+    }
+    // Belt and braces for missing/late screen-unlock broadcasts: while tap recognition is
+    // enabled and the screen is interactive but the listener is not registered, re-check.
+    private val watchdog = object : Runnable {
+        override fun run() { refreshLocked() }
     }
 
     /** Called from ScreenCaptureService.onServiceConnected(). Main thread. */
@@ -99,6 +112,7 @@ object TapGestureMonitor : SensorEventListener {
     fun refresh() { mainHandler.post { refreshLocked() } }
 
     private fun refreshLocked() {
+        mainHandler.removeCallbacks(watchdog)
         val current = service ?: return
         val app = current.ledger
         detector.sensitivity = app.tapRecognition.sensitivity
@@ -106,6 +120,9 @@ object TapGestureMonitor : SensorEventListener {
         // bound; there is no dependency on the shake channel's enabled state here.
         val shouldListen = app.tapRecognition.enabled && isAwake(current)
         if (shouldListen) startSensor(current) else stopSensor()
+        if (app.tapRecognition.enabled && !registered && current.getSystemService(PowerManager::class.java)?.isInteractive == true) {
+            mainHandler.postDelayed(watchdog, 1_000L)
+        }
     }
 
     private fun isAwake(service: ScreenCaptureService): Boolean {
@@ -136,14 +153,15 @@ object TapGestureMonitor : SensorEventListener {
     }
 
     private fun stopSensor() {
-        if (registered) runCatching { sensorManager?.unregisterListener(this) }
+        val wasRegistered = registered
+        if (wasRegistered) runCatching { sensorManager?.unregisterListener(this) }
         registered = false
         sensorThread?.quitSafely(); sensorThread = null
         sensorManager = null
         gyroRegistered = false
         lastGyroMoveAtMs = -1L
         detector = TapGestureDetector(detector.sensitivity)
-        service?.ledger?.changed()
+        if (wasRegistered) service?.ledger?.changed()
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
