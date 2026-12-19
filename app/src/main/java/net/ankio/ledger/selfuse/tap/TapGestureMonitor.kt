@@ -16,6 +16,9 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import net.ankio.ledger.LedgerApp
 import net.ankio.ledger.capture.ChannelSettings
 import net.ankio.ledger.capture.ScreenCaptureService
@@ -37,6 +40,8 @@ object TapGestureMonitor : SensorEventListener {
     private const val SAMPLING_PERIOD_US = 5_000
     private const val GYRO_MOVE_THRESHOLD = 3.0f   // rad/s; only a genuine large rotation rejects
     private const val GYRO_QUIET_MS = 300L
+    /** 20 ms is enough to be felt and short enough to stay unnoticeable in daily use. */
+    private const val TAP_HAPTIC_MS = 20L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var service: ScreenCaptureService? = null
@@ -194,7 +199,33 @@ object TapGestureMonitor : SensorEventListener {
             lastDispatchAtMs = now
             lastDetectedAt = System.currentTimeMillis()
             triggerEventCount++
-            try { service?.let { TapScreenshotSession.trigger(it) } } finally { dispatchGate.set(false) }
+            try {
+                // Confirm the trigger before any UI exists: the progress notification only
+                // appears after the tree walk, and the result takes about a second.
+                service?.let { vibrate(it) }
+                service?.let { TapScreenshotSession.trigger(it) }
+            } finally { dispatchGate.set(false) }
+        }
+    }
+
+    /**
+     * Short confirmation buzz at the moment the third peak is accepted.
+     *
+     * A plain one-shot is used instead of createWaveform or EFFECT_TICK: waveforms are
+     * needlessly complex and some ROMs silently ignore EFFECT_TICK. A 20 ms vibration
+     * needs no VIBRATE permission, and hasVibrator()/runCatching cover devices where
+     * haptics are disabled or the service is unavailable.
+     */
+    private fun vibrate(service: ScreenCaptureService) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                service.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                service.getSystemService(Vibrator::class.java)
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            vibrator.vibrate(VibrationEffect.createOneShot(TAP_HAPTIC_MS, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 
