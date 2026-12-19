@@ -1039,6 +1039,15 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         arrayOf(RecordState.POSTED.name, start.toString(), end.toString()))
 
     fun pending(): List<LedgerRecord> = query("state = ?", arrayOf(RecordState.REVIEW.name))
+    /**
+     * A back-tap REVIEW record that never received an amount (for example a screenshot of a
+     * WeChat expense whose total could not be parsed). Records with an amount are real data
+     * the user still has to verify, so they are never clearable; POSTED records never are.
+     */
+    fun clearableTapReview(id:Long):Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM records r WHERE r.id=? AND r.state='REVIEW' AND r.amount IS NULL AND r.origin LIKE 'tap:%'"+
+            " AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)",arrayOf(id.toString())
+    ).use { it.moveToFirst() }
     fun all(): List<LedgerRecord> = query(null, null)
     internal fun activeRecordIdsByUid():Map<String,Long> = readableDatabase.rawQuery(
         "SELECT uid,id FROM records r WHERE NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)",null

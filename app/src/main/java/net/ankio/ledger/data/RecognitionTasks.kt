@@ -81,6 +81,18 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
         buildList { while(c.moveToNext())add(c.getLong(0) to c.getString(1)) }
     }
     fun exists(id:Long):Boolean=readableDatabase.rawQuery("SELECT 1 FROM tasks WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() }
+    /**
+     * One back-tap attempt that produced no bill and is not attached to a record.
+     *
+     * Deliberately narrow: only tap: origins, only NO_BILL/FAILED, never a task that already
+     * points at a real record. Shake, image-import and automatic page captures are excluded
+     * even when they failed, because the one-tap cleanup is a back-tap-only action. The page
+     * only proposes ids; this predicate is the authority on what may be removed.
+     */
+    fun clearableTapTask(id:Long):Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM tasks WHERE id=? AND status IN ('NO_BILL','FAILED') AND record_id IS NULL AND origin LIKE 'tap:%'",
+        arrayOf(id.toString())
+    ).use { it.moveToFirst() }
     fun automatic(id:Long):Boolean=readableDatabase.rawQuery("SELECT origin FROM tasks WHERE id=?",arrayOf(id.toString())).use {
         it.moveToFirst() && it.getString(0).startsWith("payment_auto:")
     }

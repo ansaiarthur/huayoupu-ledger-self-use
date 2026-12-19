@@ -430,6 +430,58 @@ class LedgerWebBridge(private val activity: MainActivity) {
         app.tasks.delete(id);app.changed();JSONObject().put("ok",true).toString()
     } catch(error:Exception) { failure((error as? InvalidInput)?.message?:"删除失败，请重试").toString() }
 
+    /**
+     * One-tap cleanup of back-tap attempts that never became a bill.
+     *
+     * The page only passes the ids it displayed; every id is re-validated here against the
+     * same narrow predicates the list used, so a stale or crafted id cannot delete a POSTED
+     * record, a REVIEW record that has an amount, a task linked to a record, or anything
+     * produced by shake, image import or automatic page capture.
+     *
+     * Existing deletion APIs are reused (store.delete, tasks.delete/deleteForRecord) so
+     * ScreenshotStore references are released exactly as they are for a manual delete. The
+     * hard delete is used instead of softDelete on purpose: the user asked for direct cleanup
+     * with no confirmation and no undo, and a 6 s undo window would resurrect rows the button
+     * just removed.
+     */
+    @JavascriptInterface
+    fun clearUnrecognized(recordIds:String,taskIds:String):String = try {
+        val recordList=parseIdList(recordIds,"账单编号无效")
+        val taskList=parseIdList(taskIds,"识别记录编号无效")
+        checkInput(recordList.size+taskList.size <= MAX_CLEANUP_BATCH,"一次清理的项目过多，请刷新后重试")
+        val removedRecords=mutableListOf<Long>()
+        val removedTasks=mutableListOf<Long>()
+        synchronized(app.store) {
+            for(id in recordList) {
+                if(!app.store.clearableTapReview(id))continue
+                // The record owns its recognition task and both screenshots: remove the task
+                // first so its screenshot owner is released, then the record itself.
+                app.tasks.deleteForRecord(id)
+                app.store.delete(id)
+                removedRecords.add(id)
+            }
+            for(id in taskList) {
+                if(!app.tasks.clearableTapTask(id))continue
+                app.tasks.delete(id)
+                removedTasks.add(id)
+            }
+        }
+        app.changed()
+        JSONObject().put("ok",true).put("records",removedRecords.size).put("tasks",removedTasks.size)
+            .put("total",removedRecords.size+removedTasks.size).toString()
+    } catch(error:Exception) { failure((error as? InvalidInput)?.message?:"清理失败，请重试").toString() }
+
+    /** Strictly positive safe integers only; the page never sends anything else. */
+    private fun parseIdList(raw:String,message:String):List<Long> {
+        checkInput(raw.length <= MAX_INPUT_LENGTH,message)
+        if(raw.isBlank())return emptyList()
+        return raw.split(',').map { part ->
+            val value=part.trim().toLongOrNull() ?: throw InvalidInput(message)
+            checkInput(value in 1..MAX_SAFE_INTEGER,message)
+            value
+        }.distinct()
+    }
+
     @JavascriptInterface
     fun saveAccount(json: String): String = try {
         checkInput(json.length <= MAX_INPUT_LENGTH, "账户数据过大")
@@ -787,6 +839,8 @@ class LedgerWebBridge(private val activity: MainActivity) {
         const val MAX_TIME = 4_102_444_800_000L
         // WebView's JavaScript numbers must represent record IDs without rounding.
         const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
+        /** Far above any realistic day group; keeps one call from becoming an unbounded delete. */
+        const val MAX_CLEANUP_BATCH = 500
         val DECIMAL = Regex("[0-9]+(?:\\.[0-9]{1,2})?")
     }
 }

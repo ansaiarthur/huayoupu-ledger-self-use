@@ -251,3 +251,12 @@ input[inputmode="decimal"]:focus,.entry-number input:focus{outline:none;box-shad
 #sheet:not(.bill-receipt-screen)::backdrop{background:rgba(27,43,38,.25);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
 #sheet:not(.bill-receipt-screen) .report-footer{background:rgba(246,249,246,.8)}
 @media(prefers-reduced-transparency:reduce){#sheet:not(.bill-receipt-screen):not(.capture-viewer){background:#f9fcfb;backdrop-filter:none;-webkit-backdrop-filter:none}}
+
+/* One-tap cleanup button in a ledger day header. Sits left of the pending/summary text in
+   the same row, and uses the same pill language as the ¥˝»∑»œ / «√“ª«√ tags. */
+.date-line .day-header-side{display:flex;align-items:center;gap:8px;min-width:0;flex:none}
+.date-line .day-clear{flex:none;min-height:28px;padding:4px 10px;border-radius:20px;font-size:12px;line-height:1.3;white-space:nowrap;color:#268c76;background:#e1f3ee;font-family:inherit}
+.date-line .day-clear:active{background:#d3ece4}
+.date-line .day-clear:focus-visible{outline:2px solid #276c51;outline-offset:3px}
+.date-line .day-clear:disabled{opacity:.45}
+@media(max-width:380px){.date-line .day-clear{font-size:11px;padding:3px 8px;min-height:26px}.date-line .day-header-side{gap:6px}}

@@ -73,7 +73,12 @@ function render(){
   const rows=items.filter(item=>item.record).map(item=>item.record),d=new Date(items[0].time);
   const label=key===today?'今天':key===yesterday?'昨天':['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
   const pending=rows.filter(r=>r.state==='REVIEW').length,dayTotal=!query&&ledgerView?.summary?.days?(dailyTotals.get(d.getDate())||0):sums(rows.filter(r=>r.state==='POSTED'))[selected];
-  return `<div class="date-line day-header"><span>${d.getMonth()+1}月${d.getDate()}日　${label}</span><span>${pending?pending+' 笔待确认':rows.some(r=>r.state==='POSTED')?'¥ '+money(dayTotal):'识别记录'}</span></div><section class="card transactions">`+items.map(item=>{
+  // One-tap cleanup for this day group. Only back-tap rows that never became a bill count:
+  // unbooked attempts (no record) plus REVIEW records that still have no amount. A REVIEW
+  // record with an amount is real data the user must verify, so it never counts here.
+  const clearable=items.filter(item=>item.task?(String(item.task.origin||'').startsWith('tap:')&&['NO_BILL','FAILED'].includes(item.task.status)):(item.record.state==='REVIEW'&&item.record.amountCents===null&&String(item.record.origin||'').startsWith('tap:')));
+  const clearMarkup=clearable.length?`<button type="button" class="day-clear" data-day-clear="${key}" role="button" aria-label="清理未入账的识别记录，共 ${clearable.length} 项">清理 ${clearable.length} 项</button>`:'';
+  return `<div class="date-line day-header"><span>${d.getMonth()+1}月${d.getDate()}日　${label}</span><span class="day-header-side">${clearMarkup}${pending?pending+' 笔待确认':rows.some(r=>r.state==='POSTED')?'¥ '+money(dayTotal):'识别记录'}</span></div><section class="card transactions">`+items.map(item=>{
    if(item.task)return recognitionRow(item.task);
    const r=item.record;
    const pending=r.state==='REVIEW',income=r.direction==='INCOME',source=captureName(r)||'手动',aiSource=['OCR','IMAGE'].includes(r.source);
@@ -85,6 +90,7 @@ function render(){
  $('entries').querySelectorAll('.merchant-icon img').forEach(img=>{const failed=()=>{img.parentElement.classList.remove('merchant-icon');img.remove()};img.onerror=failed;if(img.complete&&!img.naturalWidth)failed()});
  $('entries').querySelectorAll('[data-record],[data-pending]').forEach(e=>e.onclick=()=>openRecord(Number(e.dataset.record||e.dataset.pending),false,e.getBoundingClientRect()));
  $('entries').querySelectorAll('[data-task]').forEach(e=>e.onclick=()=>openTask(Number(e.dataset.task),e.getBoundingClientRect()));
+ $('entries').querySelectorAll('[data-day-clear]').forEach(e=>e.onclick=()=>clearUnrecognizedDay(e.dataset.dayClear,e));
  bindSwipeRows();
  document.querySelectorAll('[data-filter]').forEach(e=>{e.classList.toggle('active',e.dataset.filter===filter);e.setAttribute('aria-pressed',String(e.dataset.filter===filter))});
  drawSettings();
@@ -386,6 +392,24 @@ function deleteEntry(id,task=false){
  try{const result=JSON.parse(task?native.deleteTask(id):native.delete(id));if(!result.ok){notify(result.error||'删除失败');return}closeSheet();closeSwipeRows();viewKey='';refresh();if(page==='stats')drawStats();if(recordPanelOpen&&(task?draft?.recognitionTaskId===id:draft?.id===id))cancelEditor(true);if(!task&&result.expiresAt)showUndo({id,expiresAt:result.expiresAt});else notify('已删除')}catch(_){notify('删除失败，请重试')}
 }
 $('delete-record').onclick=()=>requestDelete(draft?.recognitionTaskId||draft?.id,!!draft?.recognitionTaskId);
+// One-tap cleanup of back-tap rows that never became a bill. No confirmation sheet by
+// design; the native side re-validates every id, so a stale row can never widen the scope.
+function clearUnrecognizedDay(day,control){
+ if(control?.disabled)return;
+ const items=(recognitionTasks||[]).filter(t=>localTime(t.createdAt).slice(0,10)===day)
+  .map(t=>({task:t})).concat((records||[]).filter(r=>localTime(r.occurredAt).slice(0,10)===day).map(r=>({record:r})));
+ const tasks=items.filter(i=>i.task&&String(i.task.origin||'').startsWith('tap:')&&['NO_BILL','FAILED'].includes(i.task.status)).map(i=>i.task.id);
+ const clearRecords=items.filter(i=>i.record&&i.record.state==='REVIEW'&&i.record.amountCents===null&&String(i.record.origin||'').startsWith('tap:')).map(i=>i.record.id);
+ if(!tasks.length&&!clearRecords.length){notify('没有可清理的记录');return}
+ if(!native?.clearUnrecognized){notify('请在 Android 应用中清理');return}
+ if(control)control.disabled=true;
+ try{
+  const result=JSON.parse(native.clearUnrecognized(clearRecords.join(','),tasks.join(',')));
+  if(!result.ok){notify(result.error||'清理失败，请重试');if(control)control.disabled=false;return}
+  viewKey='';refresh();if(page==='stats')drawStats();
+  notify(result.total?`已清理 ${result.total} 项`:'没有可清理的记录');
+ }catch(_){notify('清理失败，请重试');if(control)control.disabled=false}
+}
 function showDataTools(){
  showSheet('账单与备份',`<button class="sheet-row" id="import-bills"><span><b>导入账单</b><small>通用 CSV / 钱迹模板 · 预览后导入</small></span><span aria-hidden="true">›</span></button><button class="sheet-row" id="export-bills"><span><b>导出全部账单</b><small>CSV 表格 · 查看或迁移到其他记账应用</small></span><span aria-hidden="true">›</span></button><button class="sheet-row" id="export-backup"><span><b>完整备份</b><small>ZIP · 账单、截图、商户图标及账户</small></span><span aria-hidden="true">›</span></button><button class="sheet-row" id="restore-backup"><span><b>恢复备份</b><small>支持 ZIP 与旧版 JSON，保留已有编辑</small></span><span aria-hidden="true">›</span></button>`);
  $('import-bills').onclick=()=>{closeSheet();native?.importBills?.()};
