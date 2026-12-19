@@ -8,6 +8,11 @@ import org.json.JSONObject
 object RecognitionDiagnostics {
     fun encode(app:net.ankio.ledger.LedgerApp):String=JSONObject(encode(app.tasks,app.shakeRuntime.snapshot()))
         .put("version",2).put("exportedAt",System.currentTimeMillis()).put("permissions",permissions(app))
+        // Back-tap (敲一敲) telemetry: the detector snapshot plus a bounded ring of recent
+        // gesture events. Without these a "tapped but nothing happened" report was invisible:
+        // covered attempts only appear as toast feedback and never create a task row.
+        .put("tapRecognition",net.ankio.ledger.selfuse.tap.TapGestureMonitor.snapshot(app))
+        .put("tapEvents",net.ankio.ledger.selfuse.tap.TapGestureMonitor.diagnosticEvents())
         .put("execution",app.executionLog.snapshot()).toString(2)
     fun permissions(app:net.ankio.ledger.LedgerApp):JSONObject {
         val channels=JSONObject()

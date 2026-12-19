@@ -71,6 +71,15 @@ class ExecutionLogTest {
             assertFalse(permissions.getJSONArray("requestedPermissions").toString().contains("android.permission.RECEIVE_SMS"))
             assertEquals("battery_system_detected_oem_user_confirmed",permissions.getJSONObject("backgroundConfirmations").getString("verification"))
             assertFalse(report.toString().contains("synthetic-never-export-key"))
+            // 2026-12-19 evening: the report now explains the tap-gesture layer too.
+            assertTrue("tapRecognition snapshot missing", report.has("tapRecognition"))
+            val tap = report.getJSONObject("tapRecognition")
+            assertTrue(tap.has("enabled")); assertTrue(tap.has("permitted")); assertTrue(tap.has("status"))
+            assertTrue(tap.has("sensitivity")); assertTrue(tap.has("threshold"))
+            assertTrue(tap.has("lastStrength")); assertTrue(tap.has("peakCount")); assertTrue(tap.has("triggerCount"))
+            assertTrue(tap.has("gyroResetCount")); assertTrue(tap.has("eventCount"))
+            assertTrue("tapEvents ring missing", report.has("tapEvents"))
+            assertTrue(report.get("tapEvents") is org.json.JSONArray)
         } finally { app.recognitionSession.invalidate() }
     }
 }

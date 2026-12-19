@@ -23,8 +23,10 @@ import net.ankio.ledger.LedgerApp
 import net.ankio.ledger.capture.ChannelSettings
 import net.ankio.ledger.capture.ScreenCaptureService
 import net.ankio.ledger.ledger
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.Locale
 import kotlin.math.sqrt
 
 /**
@@ -38,19 +40,28 @@ import kotlin.math.sqrt
  */
 object TapGestureMonitor : SensorEventListener {
     private const val SAMPLING_PERIOD_US = 5_000
-    private const val GYRO_MOVE_THRESHOLD = 3.0f   // rad/s; only a genuine large rotation rejects
-    private const val GYRO_QUIET_MS = 300L
-    /** 20 ms is enough to be felt and short enough to stay unnoticeable in daily use. */
-    private const val TAP_HAPTIC_MS = 20L
+    /**
+     * Gyro gate. 3.0 rad/s with a 300 ms blackout was too eager: a hard back-tap rotates the
+     * phone in the hand and could wipe the candidate sequence mid-way. 6.0 rad/s only reacts
+     * to a genuinely fast turn, and the quiet window is shortened to 150 ms.
+     */
+    private const val GYRO_MOVE_THRESHOLD = 6.0f
+    private const val GYRO_QUIET_MS = 150L
+    /** 30 ms at ~78 % amplitude: long enough to be felt while tapping, still unobtrusive. */
+    private const val TAP_HAPTIC_MS = 30L
+    private const val TAP_HAPTIC_AMPLITUDE = 200
+    private const val EVENT_LOG_CAPACITY = 48
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var service: ScreenCaptureService? = null
     @Volatile private var registered = false
-    @Volatile private var detector = TapGestureDetector()
+    private val events = TapEventLog(EVENT_LOG_CAPACITY)
+    @Volatile private var detector = newDetector(TapGestureDetector.DEFAULT_SENSITIVITY)
     @Volatile private var lastStrength = 0f
     @Volatile private var lastDetectedAt = 0L
     @Volatile private var peakEventCount = 0L
     @Volatile private var triggerEventCount = 0L
+    @Volatile private var gyroResetCount = 0L
     private val dispatchGate = AtomicBoolean(false)
     @Volatile private var lastDispatchAtMs = 0L
     private var sensorManager: SensorManager? = null
@@ -60,6 +71,22 @@ object TapGestureMonitor : SensorEventListener {
     @Volatile private var lastPeakMarker = -1L
     private var preferences: SharedPreferences? = null
     private var receiverRegistered = false
+
+    /** A detector wired to the tap diagnostics ring (the callback must never affect control flow). */
+    private fun newDetector(sensitivity: Int): TapGestureDetector = TapGestureDetector(sensitivity).also { detector ->
+        detector.onEvent = { kind, sensorAtMs, strength, gapMs, count ->
+            events.add(TapEvent(kind, System.currentTimeMillis(), strength, gapMs, count, "sensorAtMs=$sensorAtMs"))
+        }
+    }
+
+    private fun record(kind: String, strength: Float = -1f, gapMs: Long = -1L, count: Int = 0, detail: String = "") {
+        events.add(TapEvent(kind, System.currentTimeMillis(), strength, gapMs, count, detail))
+    }
+
+    /** Called by TapScreenshotSession after the pre-screenshot privacy/target inspection. */
+    fun noteInspect(outcome: String, packageName: String = "") {
+        record("inspect_$outcome", detail = packageName)
+    }
 
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == TapRecognitionSettings.KEY_ENABLED || key == TapRecognitionSettings.KEY_SENSITIVITY) refresh()
@@ -167,7 +194,7 @@ object TapGestureMonitor : SensorEventListener {
         sensorManager = null
         gyroRegistered = false
         lastGyroMoveAtMs = -1L
-        detector = TapGestureDetector(detector.sensitivity)
+        detector = newDetector(detector.sensitivity)
         if (wasRegistered) service?.ledger?.changed()
     }
 
@@ -175,9 +202,17 @@ object TapGestureMonitor : SensorEventListener {
         if (!registered || event == null || event.values.size < 3) return
         val timeMs = event.timestamp / 1_000_000L
         if (event.sensor?.type == Sensor.TYPE_GYROSCOPE) {
-            if (gyroRegistered && sqrt(event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2]) > GYRO_MOVE_THRESHOLD) {
-                lastGyroMoveAtMs = timeMs
-                detector.reset()
+            if (gyroRegistered) {
+                val wx = event.values[0]
+                val wy = event.values[1]
+                val wz = event.values[2]
+                val rate = sqrt(wx * wx + wy * wy + wz * wz)
+                if (rate > GYRO_MOVE_THRESHOLD) {
+                    lastGyroMoveAtMs = timeMs
+                    gyroResetCount++
+                    record("gyro_reset", detail = String.format(Locale.US, "rate=%.2f", rate))
+                    detector.reset()
+                }
             }
             return
         }
@@ -195,15 +230,24 @@ object TapGestureMonitor : SensorEventListener {
         }
         if (stage) {
             val now = SystemClock.elapsedRealtime()
-            if (now - lastDispatchAtMs < 1_500L || !dispatchGate.compareAndSet(false, true)) return
+            if (now - lastDispatchAtMs < 1_500L || !dispatchGate.compareAndSet(false, true)) {
+                record("trigger_suppressed", detail = if (now - lastDispatchAtMs < 1_500L) "gate_cooldown" else "gate_busy")
+                return
+            }
             lastDispatchAtMs = now
             lastDetectedAt = System.currentTimeMillis()
             triggerEventCount++
             try {
-                // Confirm the trigger before any UI exists: the progress notification only
-                // appears after the tree walk, and the result takes about a second.
-                service?.let { vibrate(it) }
-                service?.let { TapScreenshotSession.trigger(it) }
+                // Only buzz when the trigger is actually accepted. The old order (vibrate,
+                // then let trigger reject on cooldown/busy) produced "it vibrated but nothing
+                // happened" — and the confirmation should mean "recognition started".
+                val accepted = service?.let { TapScreenshotSession.trigger(it) } ?: false
+                if (accepted) {
+                    record("trigger_accepted")
+                    service?.let { vibrate(it) }
+                } else {
+                    record("trigger_rejected", detail = TapScreenshotSession.lastRejectReason)
+                }
             } finally { dispatchGate.set(false) }
         }
     }
@@ -226,7 +270,7 @@ object TapGestureMonitor : SensorEventListener {
                 service.getSystemService(Vibrator::class.java)
             } ?: return
             if (!vibrator.hasVibrator()) return
-            vibrator.vibrate(VibrationEffect.createOneShot(TAP_HAPTIC_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+            vibrator.vibrate(VibrationEffect.createOneShot(TAP_HAPTIC_MS, TAP_HAPTIC_AMPLITUDE))
         }
     }
 
@@ -238,10 +282,29 @@ object TapGestureMonitor : SensorEventListener {
         .put("permitted", app.channels.permitted(ChannelSettings.Channel.OCR))
         .put("status", status(app))
         .put("sensitivity", app.tapRecognition.sensitivity)
+        .put("threshold", TapGestureDetector.thresholdForSensitivity(app.tapRecognition.sensitivity).toDouble())
         .put("lastStrength", lastStrength.toDouble())
         .put("lastDetectedAt", lastDetectedAt)
         .put("peakCount", peakEventCount)
         .put("triggerCount", triggerEventCount)
+        .put("gyroResetCount", gyroResetCount)
+        .put("eventCount", events.size)
+
+    /**
+     * Recent gesture-level events for the exported diagnostics report: accepted peaks,
+     * ignored ringing excursions, sequence restarts/expiries, gyro resets, trigger
+     * accept/reject reasons and what inspectTarget found. Bounded ring, oldest first.
+     */
+    fun diagnosticEvents(): JSONArray = JSONArray().apply {
+        for (event in events.snapshot()) {
+            val row = JSONObject().put("at", event.atMs).put("kind", event.kind)
+            if (event.strength >= 0f) row.put("strength", event.strength.toDouble())
+            if (event.gapMs >= 0L) row.put("gapMs", event.gapMs)
+            if (event.count > 0) row.put("count", event.count)
+            if (event.detail.isNotEmpty()) row.put("detail", event.detail)
+            put(row)
+        }
+    }
 
     fun status(app: LedgerApp): String {
         if (!app.tapRecognition.enabled) return "disabled"

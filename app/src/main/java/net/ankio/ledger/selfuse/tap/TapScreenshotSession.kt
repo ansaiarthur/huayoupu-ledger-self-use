@@ -69,6 +69,13 @@ object TapScreenshotSession {
     private val busy = AtomicBoolean(false)
     @Volatile private var lastTriggerAtMs = 0L
     @Volatile private var acceptedAtElapsedMs = 0L
+    /**
+     * Why the most recent `trigger()` call was refused (empty when accepted). Recorded by
+     * TapGestureMonitor into the tap diagnostics ring so "it vibrated but nothing happened"
+     * can be explained instead of guessed.
+     */
+    @Volatile var lastRejectReason: String = ""
+        private set
 
     private class SensitiveContentException : Exception()
 
@@ -86,10 +93,20 @@ object TapScreenshotSession {
     /** Entry point used by TapGestureMonitor. Returns true when this trigger was accepted. */
     fun trigger(service: ScreenCaptureService): Boolean {
         val app = service.ledger
-        if (!app.tapRecognition.enabled) return false
+        if (!app.tapRecognition.enabled) {
+            lastRejectReason = "disabled"
+            return false
+        }
         val now = SystemClock.elapsedRealtime()
-        if (lastTriggerAtMs != 0L && now - lastTriggerAtMs < COOLDOWN_MS) return false
-        if (!busy.compareAndSet(false, true)) return false
+        if (lastTriggerAtMs != 0L && now - lastTriggerAtMs < COOLDOWN_MS) {
+            lastRejectReason = "cooldown"
+            return false
+        }
+        if (!busy.compareAndSet(false, true)) {
+            lastRejectReason = "busy"
+            return false
+        }
+        lastRejectReason = ""
         lastTriggerAtMs = now
         acceptedAtElapsedMs = now
         app.scope.launch(Dispatchers.Main.immediate) {
@@ -139,7 +156,10 @@ object TapScreenshotSession {
 
     private suspend fun run(service: ScreenCaptureService) {
         val app = service.ledger
-        if (!app.tapRecognition.enabled || ScreenCaptureService.current !== service || !isAwake(service)) return
+        if (!app.tapRecognition.enabled || ScreenCaptureService.current !== service || !isAwake(service)) {
+            TapGestureMonitor.noteInspect("aborted", "disabledOrNotAwake")
+            return
+        }
         val acceptedAt = acceptedAtElapsedMs
         val runStart = SystemClock.elapsedRealtime()
         // Show the same progress carrier immediately, before the privacy tree walk can add latency.
@@ -147,13 +167,16 @@ object TapScreenshotSession {
         val target = inspectTarget(service)
         val inspectMs = SystemClock.elapsedRealtime() - runStart
         if (target == null) {
+            TapGestureMonitor.noteInspect("none")
             feedback(service, "请打开单笔账单详情后，连击手机背面三次")
             return
         }
         if (target.blocked) {
+            TapGestureMonitor.noteInspect("blocked", target.packageName)
             feedback(service, "当前页面可能包含密码或验证码，已取消截图")
             return
         }
+        TapGestureMonitor.noteInspect("target", target.packageName)
         val taskId = app.tasks.create(Source.IMAGE, "tap:${target.packageName}")
         // One read-modify-write for the three creation-time fields; three separate writes of
         // the same row used to cost measurable time immediately after the trigger.

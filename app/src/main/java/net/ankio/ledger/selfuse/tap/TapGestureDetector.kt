@@ -15,6 +15,27 @@ import kotlin.math.sqrt
  * [sensitivity] (0–100) only maps to the base peak threshold: 50 -> 0.8 m/s², lower is
  * stricter, higher is more sensitive. A slow noise-floor estimate raises the threshold in
  * noisy environments (noise * [NOISE_FACTOR]).
+ *
+ * ### 2026-12-19 evening fix (why the old detector was flaky)
+ *
+ * The gravity low-pass used to absorb the tap spike itself: a hard knock pulled the gravity
+ * estimate by ~1 m/s² for the next ~100 ms, so the measured "linear acceleration" stayed
+ * above the 0.8 m/s² threshold long after the tap. With the old `gap < 70 -> reset` rule
+ * that rebound repeatedly restarted the candidate sequence. Soft taps were flaky and
+ * *harder* taps were worse (bigger rebound); a leftover candidate could also be completed by
+ * one later tap, looking like "one tap triggered".
+ *
+ * Two changes fix that:
+ *  1. **Slew-limited gravity** ([GRAVITY_MAX_STEP]): a single sample may move the gravity
+ *     estimate by at most 1.5 m/s², so a sharp tap cannot contaminate it. Slow tilt and
+ *     orientation changes are still tracked (their per-sample deviation is far below that).
+ *  2. **Quiet gate** ([MIN_QUIET_MS]): a new peak candidate is accepted only when at least
+ *     50 ms have passed since the last above-threshold sample. That rejects ringing /
+ *     rebound excursions (they would otherwise be counted as extra taps), instead of the old
+ *     "too soon resets the whole sequence" behaviour.
+ *
+ * Diagnostics: [onEvent] exposes peaks, ignored excursions, sequence restarts/expiries and
+ * the final trigger so the exported report can explain a missed or spurious trigger.
  */
 class TapGestureDetector(
     sensitivity: Int = DEFAULT_SENSITIVITY,
@@ -23,6 +44,7 @@ class TapGestureDetector(
     private val totalWindowMs: Long = TOTAL_WINDOW_MS,
     private val debounceMs: Long = PEAK_DEBOUNCE_MS,
     private val cooldownMs: Long = COOLDOWN_MS,
+    private val minQuietMs: Long = MIN_QUIET_MS,
 ) {
     var sensitivity: Int = sensitivity.coerceIn(0, 100)
         set(value) { field = value.coerceIn(0, 100) }
@@ -42,15 +64,36 @@ class TapGestureDetector(
     var lastTriggerAtMs: Long = -1L
         private set
 
+    /** Peaks currently accumulated in the candidate sequence (0, 1 or 2 outside a trigger). */
+    val peakCount: Int get() = count
+
+    /**
+     * Optional diagnostics hook, called on every state change that explains a missed or
+     * spurious trigger. Never used for control flow.
+     *
+     * [kind] is one of [EVENT_PEAK], [EVENT_IGNORED], [EVENT_RESTART], [EVENT_EXPIRED] and
+     * [EVENT_TRIGGER]; [gapMs] is -1 when there is no previous peak; [count] is the sequence
+     * length after the event.
+     */
+    var onEvent: ((kind: String, atMs: Long, strength: Float, gapMs: Long, count: Int) -> Unit)? = null
+
     private var gravityX = 0f
     private var gravityY = 0f
     private var gravityZ = 0f
     private var gravityReady = false
     private var previousSampleAtMs = -1L
     private var noiseFloor = 0f
-    private var peakCount = 0
+    private var count = 0
     private var firstPeakAtMs = -1L
     private var previousPeakAtMs = -1L
+
+    /** Sensor time of the last sample whose strength was at/above the effective threshold. */
+    private var lastActiveAtMs = -1L
+    /** True while the current above-threshold excursion has already been reported as ignored. */
+    private var excursion = false
+
+    /** Quiet gate: at least this long must pass after the last active sample to accept a peak. */
+    private val quietGateMs = maxOf(minQuietMs, debounceMs)
 
     /**
      * Process one accelerometer sample. [timeMs] is the sensor timestamp in milliseconds;
@@ -71,48 +114,72 @@ class TapGestureDetector(
         }
         // First-order low-pass estimate of gravity. Alpha follows the sampling interval.
         val alpha = (deltaMs.toFloat() / (deltaMs + GRAVITY_TAU_MS)).coerceIn(0.001f, 0.5f)
-        gravityX += (ax - gravityX) * alpha
-        gravityY += (ay - gravityY) * alpha
-        gravityZ += (az - gravityZ) * alpha
+        // Slew limit: a tap spike may move the gravity estimate by at most GRAVITY_MAX_STEP
+        // per sample. Without this the filter absorbed the spike and produced a rebound.
+        gravityX += (ax - gravityX).coerceIn(-GRAVITY_MAX_STEP, GRAVITY_MAX_STEP) * alpha
+        gravityY += (ay - gravityY).coerceIn(-GRAVITY_MAX_STEP, GRAVITY_MAX_STEP) * alpha
+        gravityZ += (az - gravityZ).coerceIn(-GRAVITY_MAX_STEP, GRAVITY_MAX_STEP) * alpha
         val lx = ax - gravityX
         val ly = ay - gravityY
         val lz = az - gravityZ
         val strength = sqrt(lx * lx + ly * ly + lz * lz)
 
-        if (lastTriggerAtMs >= 0 && timeMs - lastTriggerAtMs < cooldownMs) return false
-
         val base = thresholdForSensitivity(sensitivity)
+        if (lastTriggerAtMs >= 0 && timeMs - lastTriggerAtMs < cooldownMs) {
+            // During cooldown all samples are ignored, but keep tracking activity so a ringing
+            // or shaking period during cooldown cannot immediately count as a fresh tap.
+            if (strength >= base) lastActiveAtMs = timeMs
+            return false
+        }
+
         if (strength < base) noiseFloor += (strength - noiseFloor) * 0.02f
         val effectiveThreshold = max(base, noiseFloor * NOISE_FACTOR)
 
         if (strength >= effectiveThreshold) {
-            if (previousPeakAtMs < 0 || timeMs - previousPeakAtMs >= debounceMs) {
+            val quietMs = if (lastActiveAtMs < 0) Long.MAX_VALUE else timeMs - lastActiveAtMs
+            if (quietMs >= quietGateMs) {
                 lastPeakStrength = strength
                 lastPeakAtMs = timeMs
-                if (peakCount == 0) {
-                    peakCount = 1
+                if (count == 0 || previousPeakAtMs < 0) {
+                    count = 1
                     firstPeakAtMs = timeMs
                     previousPeakAtMs = timeMs
+                    onEvent?.invoke(EVENT_PEAK, timeMs, strength, -1L, count)
                 } else {
                     val gap = timeMs - previousPeakAtMs
                     if (gap in minPeakGapMs..maxPeakGapMs && timeMs - firstPeakAtMs <= totalWindowMs) {
-                        peakCount += 1
+                        count += 1
                         previousPeakAtMs = timeMs
-                        if (peakCount >= 3) {
+                        onEvent?.invoke(EVENT_PEAK, timeMs, strength, gap, count)
+                        if (count >= 3) {
                             lastTriggerAtMs = timeMs
                             clearSequence()
+                            onEvent?.invoke(EVENT_TRIGGER, timeMs, strength, gap, 3)
+                            lastActiveAtMs = timeMs
                             return true
                         }
                     } else {
-                        // A gap outside the allowed range starts a new candidate sequence.
-                        peakCount = 1
+                        // Gap outside the allowed range starts a new candidate at this peak.
+                        onEvent?.invoke(EVENT_RESTART, timeMs, strength, gap, 1)
+                        count = 1
                         firstPeakAtMs = timeMs
                         previousPeakAtMs = timeMs
                     }
                 }
+                excursion = false
+            } else if (!excursion) {
+                // Too soon after a previous above-threshold sample: ringing/rebound, ignore it.
+                excursion = true
+                onEvent?.invoke(EVENT_IGNORED, timeMs, strength, quietMs, count)
             }
-        } else if (peakCount > 0 && timeMs - firstPeakAtMs > totalWindowMs) {
+            lastActiveAtMs = timeMs
+        } else {
+            excursion = false
+        }
+
+        if (count > 0 && timeMs - firstPeakAtMs > totalWindowMs) {
             clearSequence()
+            onEvent?.invoke(EVENT_EXPIRED, timeMs, strength, -1L, 0)
         }
         return false
     }
@@ -123,10 +190,12 @@ class TapGestureDetector(
         noiseFloor = 0f
         gravityReady = false
         previousSampleAtMs = -1L
+        lastActiveAtMs = -1L
+        excursion = false
     }
 
     private fun clearSequence() {
-        peakCount = 0
+        count = 0
         firstPeakAtMs = -1L
         previousPeakAtMs = -1L
     }
@@ -138,8 +207,19 @@ class TapGestureDetector(
         const val TOTAL_WINDOW_MS = 700L
         const val PEAK_DEBOUNCE_MS = 40L
         const val COOLDOWN_MS = 1_500L
+        /** Largest per-sample change the gravity estimate may take; keeps tap spikes out. */
+        const val GRAVITY_MAX_STEP = 1.5f
+        /** Minimum quiet time after the last above-threshold sample before a new peak counts. */
+        const val MIN_QUIET_MS = 50L
         private const val GRAVITY_TAU_MS = 250f
         private const val NOISE_FACTOR = 2.5f
+
+        // Diagnostic event kinds (stable strings; exported in the tapEvents ring of the report).
+        const val EVENT_PEAK = "peak"
+        const val EVENT_IGNORED = "excursion_ignored"
+        const val EVENT_RESTART = "sequence_restarted"
+        const val EVENT_EXPIRED = "sequence_expired"
+        const val EVENT_TRIGGER = "triggered"
 
         /**
          * Sensitivity 0–100 to base threshold. The 2026-12-19 device feedback lowered the
