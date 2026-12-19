@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.repository == 'AldenHe/huayoupu-ledger'
+    if: github.repository == 'ansaiarthur/huayoupu-ledger-self-use'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -28,7 +28,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      EXPECTED_CERT_SHA256: 31b8d5ed67959c0bcce58772e20650104b8879a648af1c9c5a7007f5294bed80
+      # Self-use fork certificate (not the upstream signing key, which we do not hold).
+      EXPECTED_CERT_SHA256: 75b0b9e2cb7a7e70af588c96d60a11eb560838ee873fb00d5aacae2e33f0f440
     steps:
       - name: Validate version tag
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]'
@@ -82,11 +83,13 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          > 自用版：基于源仓库花有谱 0.5.114-v6（AldenHe/huayoupu-ledger @ ea07c243198887b5c1131d29268c8ed0f7c0c13e）开始改；原版 Releases 见源仓库。
+
           花有谱 ${RELEASE_TAG#v}
 
           下载下方 **Huayoupu-Ledger-*-arm64-v8a.apk**，在 Android 11 或更高版本的 ARM64 手机上安装。
 
-          - APK 由 GitHub Actions 构建，并使用项目固定签名。
+          - APK 由 GitHub Actions 构建，并使用自用 fork 的固定签名。
           - 对应提交：$RELEASE_COMMIT；源码、浏览器、单元测试、lint 和 Android 模拟器回归均已通过。
           - 同时提供 APK SHA-256 校验值、构建信息和对应的完整公开源码 ZIP。
           - 从本地调试版切换时，若提示签名不一致，请先在应用内导出备份，再卸载旧版、安装并恢复备份。

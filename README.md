@@ -2,7 +2,9 @@
   <img src=".github/branding/huayoupu-icon.png" width="88" height="88" alt="花有谱" />
 </p>
 
-<h1 align="center">花有谱 · Huayoupu</h1>
+<h1 align="center">花有谱自用版（基于源仓库花有谱 0.5.114-v6 开始改）</h1>
+
+> 本仓库是个人自用 fork，**基于源仓库 [AldenHe/huayoupu-ledger](https://github.com/AldenHe/huayoupu-ledger) 的花有谱 0.5.114-v6（commit `ea07c243198887b5c1131d29268c8ed0f7c0c13e`）开始修改**，在原版基础上增加了「敲一敲识别」（连击手机背面三次 → 系统截图 → 本地 OCR 入账）。原版下载、更新说明与发布记录请看源仓库 Releases。
 
 <p align="center"><strong>少点手动，收支有谱。</strong></p>
 

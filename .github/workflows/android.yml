@@ -151,11 +151,17 @@ jobs:
           shutil.copy2(root / item['outputFile'], output / name)
           (output / 'build-info.json').write_text(json.dumps({
               'package': metadata['applicationId'], 'version': item['versionName'],
-              'versionCode': item['versionCode'], 'abi': 'arm64-v8a'
+              'versionCode': item['versionCode'], 'abi': 'arm64-v8a',
+              # Required provenance note for the self-use fork (improvement doc §6).
+              'baseRepository': 'AldenHe/huayoupu-ledger',
+              'baseVersion': '0.5.114-v6',
+              'baseCommit': 'ea07c243198887b5c1131d29268c8ed0f7c0c13e',
+              'basedOn': '花有谱 0.5.114-v6',
+              'fork': 'ansaiarthur/huayoupu-ledger-self-use'
           }, indent=2) + '\n')
           PY
       - name: Sign trusted master builds
-        if: github.repository == 'AldenHe/huayoupu-ledger' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        if: github.repository == 'ansaiarthur/huayoupu-ledger-self-use' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -163,13 +169,13 @@ jobs:
           set -euo pipefail
           test -n "$ANDROID_KEYSTORE_BASE64" && test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo 'Configure the Android signing secrets before publishing master builds.'; exit 1; }
           umask 077
-          keystore="$RUNNER_TEMP/huiming-release.p12"
-          trap 'rm -f "$keystore" "$RUNNER_TEMP/huiming-aligned.apk"' EXIT
+          keystore="$RUNNER_TEMP/huayoupu-selfuse.p12"
+          trap 'rm -f "$keystore" "$RUNNER_TEMP/huayoupu-aligned.apk"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           unsigned=(ci-artifacts/*-unsigned.apk)
           apk="${unsigned[0]%-unsigned.apk}.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f 4 "${unsigned[0]}" "$RUNNER_TEMP/huiming-aligned.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keystore" --ks-key-alias huiming-ledger --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/huiming-aligned.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f 4 "${unsigned[0]}" "$RUNNER_TEMP/huayoupu-aligned.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keystore" --ks-key-alias huayoupu-selfuse --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/huayoupu-aligned.apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" | tee ci-artifacts/signature.txt
           rm "${unsigned[0]}"
       - name: Record checksum and build provenance
