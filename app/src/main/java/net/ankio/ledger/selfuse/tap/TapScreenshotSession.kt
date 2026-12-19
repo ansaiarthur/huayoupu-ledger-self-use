@@ -19,6 +19,7 @@ import net.ankio.ledger.LedgerApp
 import net.ankio.ledger.capture.CaptureProcessor
 import net.ankio.ledger.capture.ScreenCaptureService
 import net.ankio.ledger.core.CapturePrivacy
+import net.ankio.ledger.core.Direction
 import net.ankio.ledger.core.PaymentPage
 import net.ankio.ledger.core.Source
 import net.ankio.ledger.data.IngestResult
@@ -26,6 +27,7 @@ import net.ankio.ledger.ledger
 import net.ankio.ledger.ocr.OcrClient
 import net.ankio.ledger.ocr.RecognitionBackend
 import net.ankio.ledger.ocr.RecognitionException
+import net.ankio.ledger.ocr.RecognitionResult
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -46,6 +48,8 @@ import kotlin.coroutines.resumeWithException
 object TapScreenshotSession {
     private const val COOLDOWN_MS = 1_500L
     private const val SCREENSHOT_TIMEOUT_MS = 4_000L
+    /** Back-tap only supplements expenses; income stays a deliberate manual action. */
+    internal const val EXPENSE_ONLY_MESSAGE = "敲一敲只记录支出，收入请手动记账或导入截图"
 
     private val busy = AtomicBoolean(false)
     @Volatile private var lastTriggerAtMs = 0L
@@ -103,7 +107,13 @@ object TapScreenshotSession {
                 origin = origin,
             )
             if (isSensitiveText(result.rawText)) throw SensitiveContentException()
-            result
+            // Back-tap is an expense supplement only. Do not borrow the expenseOnly flag:
+            // it also drives manualCapture/agreedAmount inside the shared parser, so
+            // reusing it here would change amount parsing for every path. Filtering at
+            // this seam keeps the core parser untouched and makes the skip explicit.
+            if (result.bill?.direction == Direction.INCOME)
+                RecognitionResult(result.rawText, null, skipReason = EXPENSE_ONLY_MESSAGE)
+            else result
         })
         return CaptureProcessor(app, guarded).processPrepared(
             image, Source.IMAGE, "tap:$packageName", actualTask,
