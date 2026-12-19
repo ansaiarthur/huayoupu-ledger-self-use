@@ -70,4 +70,51 @@ class TapScreenshotSessionTest {
             app.channels.set(ChannelSettings.Channel.OCR, wasEnabled)
         }
     }
+
+    /**
+     * Back-tap must never create an income record. The guard sits at the RecognitionBackend
+     * seam, so the task must end up SKIPPED with the expense-only reason and the ledger must
+     * gain no record at all.
+     */
+    @Test fun incomeRecognitionIsSkippedAndNeverSaved() = runBlocking {
+        val before = app.store.all().map { it.uid }.toSet()
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val tasksBefore = app.tasks.snapshot(500).let { rows -> (0 until rows.length()).mapTo(mutableSetOf()) { rows.getJSONObject(it).getLong("id") } }
+        try {
+            val client = OcrClient(app, SyntheticRecognitionBackend { _, _, _, guard -> assertTrue(guard()); incomeResponse() })
+            val result = TapScreenshotSession.processImage(app, bitmap, "com.tencent.mm", client)
+            assertTrue("income must be skipped, not saved: $result", result is IngestResult.Skipped)
+            assertEquals(TapScreenshotSession.EXPENSE_ONLY_MESSAGE, (result as IngestResult.Skipped).message)
+            // No record may be created for the skipped attempt.
+            assertEquals(before, app.store.all().map { it.uid }.toSet())
+            val rows = app.tasks.snapshot(500)
+            var found: JSONObject? = null
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                if (row.getLong("id") !in tasksBefore) found = row
+            }
+            val task = requireNotNull(found) { "the attempt must still be recorded as a task" }
+            assertEquals("SKIPPED", task.getString("status"))
+            assertEquals(TapScreenshotSession.EXPENSE_ONLY_MESSAGE, task.getString("message"))
+            assertEquals(JSONObject.NULL, task.get("recordId"))
+        } finally {
+            app.tasks.snapshot(500).let { rows ->
+                for (i in 0 until rows.length()) {
+                    val id = rows.getJSONObject(i).getLong("id")
+                    if (id !in tasksBefore) app.tasks.delete(id)
+                }
+            }
+            app.store.all().filter { it.uid !in before }.forEach { app.store.delete(it.id) }
+            app.recognitionSession.invalidate()
+            bitmap.recycle()
+        }
+    }
+
+    private fun incomeResponse(): JSONObject {
+        val json = JSONObject().put("is_bill", true).put("amount", "88.00").put("direction", "income")
+            .put("merchant", "合成收款方").put("category", "工资").put("transaction_id", UUID.randomUUID().toString())
+            .put("occurred_at", LocalDateTime.now().minusMinutes(2).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")))
+            .put("raw_text", "收款成功 收款金额 88.00元 收款方 合成收款方").put("reliable", true)
+        return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", json.toString()))))
+    }
 }
