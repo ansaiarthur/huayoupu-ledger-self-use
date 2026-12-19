@@ -49,6 +49,7 @@ object TapScreenshotSession {
 
     private val busy = AtomicBoolean(false)
     @Volatile private var lastTriggerAtMs = 0L
+    @Volatile private var acceptedAtElapsedMs = 0L
 
     private class SensitiveContentException : Exception()
 
@@ -69,6 +70,7 @@ object TapScreenshotSession {
         if (lastTriggerAtMs != 0L && now - lastTriggerAtMs < COOLDOWN_MS) return false
         if (!busy.compareAndSet(false, true)) return false
         lastTriggerAtMs = now
+        acceptedAtElapsedMs = now
         app.scope.launch(Dispatchers.Main.immediate) {
             try { run(service) }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -111,7 +113,12 @@ object TapScreenshotSession {
     private suspend fun run(service: ScreenCaptureService) {
         val app = service.ledger
         if (!app.tapRecognition.enabled || ScreenCaptureService.current !== service || !isAwake(service)) return
+        val acceptedAt = acceptedAtElapsedMs
+        val runStart = SystemClock.elapsedRealtime()
+        // Show the same progress carrier immediately, before the privacy tree walk can add latency.
+        service.showQueuedFeedback("正在获取账单截图…", true, null)
         val target = inspectTarget(service)
+        val inspectMs = SystemClock.elapsedRealtime() - runStart
         if (target == null) {
             feedback(service, "请打开单笔账单详情后，连击手机背面三次")
             return
@@ -125,13 +132,20 @@ object TapScreenshotSession {
         app.tasks.diagnose(taskId, "window", "${target.packageName}; id=${target.windowId}; tap=true")
         app.tasks.diagnose(taskId, "stage", "screenshot")
         app.changed()
-        service.showQueuedFeedback("正在获取账单截图…", true, null)
+        val taskCreated = SystemClock.elapsedRealtime()
         var bitmap: Bitmap? = null
         try {
+            val shotStart = SystemClock.elapsedRealtime()
             bitmap = takeScreenshot(service, target.windowId)
+            val shotMs = SystemClock.elapsedRealtime() - shotStart
             service.showQueuedFeedback("正在识别…", true, null)
+            val recognizeStart = SystemClock.elapsedRealtime()
             val result = processImage(app, bitmap, target.packageName, app.recognizer, taskId)
+            val recognizeMs = SystemClock.elapsedRealtime() - recognizeStart
             val message = app.tasks.message(taskId).orEmpty()
+            app.tasks.diagnose(taskId, "timing",
+                "dispatch_ms=${runStart - acceptedAt}; inspect_ms=$inspectMs; task_ms=${taskCreated - runStart - inspectMs}; " +
+                    "screenshot_ms=$shotMs; recognize_ms=$recognizeMs; total_ms=${SystemClock.elapsedRealtime() - runStart}")
             if (message.isNotBlank()) {
                 // Same feedback carrier as the shake path: native live update or result card,
                 // plus the record link so a successful result card can open its saved bill.
