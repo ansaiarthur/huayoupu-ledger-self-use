@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <!-- Back-tap confirmation buzz. VIBRATE is a normal permission: declaring it is enough,
+         it is never requested at runtime and never shown to the user. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <queries>
         <package android:name="com.tencent.mm" />
         <package android:name="com.eg.android.AlipayGphone" />

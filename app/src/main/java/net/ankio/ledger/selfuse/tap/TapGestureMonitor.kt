@@ -212,9 +212,10 @@ object TapGestureMonitor : SensorEventListener {
      * Short confirmation buzz at the moment the third peak is accepted.
      *
      * A plain one-shot is used instead of createWaveform or EFFECT_TICK: waveforms are
-     * needlessly complex and some ROMs silently ignore EFFECT_TICK. A 20 ms vibration
-     * needs no VIBRATE permission, and hasVibrator()/runCatching cover devices where
-     * haptics are disabled or the service is unavailable.
+     * needlessly complex and some ROMs silently ignore EFFECT_TICK. vibrate() does require
+     * android.permission.VIBRATE (a normal permission, declared in the manifest, never
+     * requested at runtime), and hasVibrator()/runCatching cover devices where haptics are
+     * disabled or the service is unavailable.
      */
     private fun vibrate(service: ScreenCaptureService) {
         runCatching {
