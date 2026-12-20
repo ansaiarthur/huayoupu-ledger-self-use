@@ -3,11 +3,13 @@ package net.ankio.ledger.selfuse.tap
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import net.ankio.ledger.LedgerApp
+import net.ankio.ledger.capture.ScreenCaptureService
 import net.ankio.ledger.core.Source
 import net.ankio.ledger.data.RecognitionDiagnostics
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -98,5 +100,30 @@ class TapWaveformDeviceTest {
         val tap = report.getJSONObject("tapRecognition")
         assertTrue(tap.has("movingIgnoredCount"))
         assertTrue(tap.has("triggerSnapshots"))
+    }
+
+    /**
+     * The「指定应用」gate: with no app selected the session must refuse the trigger before the
+     * screenshot — no recognition task, no feedback, and a `context:` rejection in the event
+     * ring. (The waveform for such a trigger is created by the sensor path in
+     * TapGestureMonitor, which a test cannot inject into; the store side is covered above.)
+     */
+    @Test fun triggerWithNoSelectedAppCreatesNoTaskAndIsRecordedAsContextRejected() {
+        val service = ScreenCaptureService.current ?: return
+        val original = app.tapRecognition.packages
+        val tasksBefore = app.tasks.snapshot(500, 0L, Long.MAX_VALUE).length()
+        try {
+            app.tapRecognition.packages = emptySet()
+            assertTrue("the session must accept the trigger and refuse it inside", TapScreenshotSession.trigger(service))
+            // The session runs on the main dispatcher; give it time to reach the gate.
+            Thread.sleep(1_500)
+            assertEquals("no recognition task may be created", tasksBefore, app.tasks.snapshot(500, 0L, Long.MAX_VALUE).length())
+            val events = TapGestureMonitor.diagnosticEvents()
+            val kinds = (0 until events.length()).map { events.getJSONObject(it) }
+            assertTrue("expected a context rejection, got $kinds",
+                kinds.any { it.optString("kind") == "trigger_rejected" && it.optString("detail").startsWith("context:") })
+        } finally {
+            app.tapRecognition.packages = original
+        }
     }
 }

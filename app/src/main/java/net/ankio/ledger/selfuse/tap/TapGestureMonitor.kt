@@ -123,14 +123,17 @@ object TapGestureMonitor : SensorEventListener {
     /** Called by TapScreenshotSession after the pre-screenshot privacy/target inspection. */
     fun noteInspect(outcome: String, packageName: String = "") {
         record("inspect_$outcome", detail = packageName)
-        synchronized(captureLock) {
-            pending?.snapshot?.let {
-                it.inspect = outcome
-                if (packageName.isNotEmpty()) it.packageName = packageName
-                // A capture still marked "pending" never reached the gate's accept path.
-                if (it.outcome == "pending") it.outcome = "inspect_$outcome"
-            }
+        val refused = synchronized(captureLock) {
+            val capture = pending ?: return
+            val snapshot = capture.snapshot
+            snapshot.inspect = outcome
+            if (packageName.isNotEmpty()) snapshot.packageName = packageName
+            // A capture still marked "pending" never reached the gate's accept path.
+            if (snapshot.outcome == "pending") snapshot.outcome = "inspect_$outcome"
+            snapshot.outcome != "accepted"
         }
+        // "none"/"blocked"/"aborted" mean no task will ever be created: write it out now.
+        if (refused) finalizePending()
     }
 
     /**
@@ -158,6 +161,8 @@ object TapGestureMonitor : SensorEventListener {
                 it.packageName = packageName
             }
         }
+        // Refused: no screenshot and no task, so nothing else will be appended.
+        finalizePending()
     }
 
     /** Called by TapScreenshotSession once the trigger's recognition task exists. */
@@ -352,16 +357,17 @@ object TapGestureMonitor : SensorEventListener {
         triggerEventCount++
         try {
             val current = service
+            // Create the capture BEFORE dispatching: TapScreenshotSession runs on the main
+            // thread and may call confirmAccepted()/noteContextRejected()/noteInspect() or
+            // attachTask() before this (sensor) thread gets to run again. With the capture
+            // already in place those callbacks land on it instead of being lost.
+            beginCapture(timeMs, "pending", "", waitsForTask = true)
             val accepted = current?.let { TapScreenshotSession.trigger(it) } ?: false
-            if (accepted) {
-                // The「指定应用」gate is decided on the main thread by TapScreenshotSession
-                // (it already reads the focused window there for the privacy check); only
-                // then does confirmAccepted() record the trigger and vibrate.
-                beginCapture(timeMs, "pending", "", waitsForTask = true)
-            } else {
-                val reason = TapScreenshotSession.lastRejectReason
+            if (!accepted) {
+                // Refused synchronously (disabled/cooldown/busy): no task will ever arrive.
+                val reason = if (current == null) "disconnected" else TapScreenshotSession.lastRejectReason
                 record("trigger_rejected", detail = reason)
-                beginCapture(timeMs, "rejected:$reason", "", waitsForTask = false)
+                finishPending("rejected:$reason")
             }
         } finally { dispatchGate.set(false) }
     }
@@ -377,6 +383,34 @@ object TapGestureMonitor : SensorEventListener {
             pending?.let { persistAsync(it.snapshot) }
             pending = PendingCapture(snapshot, sensorTriggerMs + POST_TRIGGER_MS, sensorTriggerMs + FINALIZE_DEADLINE_MS, waitsForTask)
         }
+    }
+
+    /**
+     * Ends the current capture immediately with [outcome] and writes it out. Used when the
+     * trigger was refused synchronously, so no task or inspect result can follow.
+     */
+    private fun finishPending(outcome: String) {
+        val snapshot = synchronized(captureLock) {
+            val capture = pending ?: return
+            pending = null
+            if (capture.snapshot.outcome == "pending") capture.snapshot.outcome = outcome
+            capture.snapshot
+        }
+        persistAsync(snapshot)
+    }
+
+    /**
+     * Writes the pending capture out and stops recording. Used once the session has decided
+     * that this trigger will not produce a task (refused by the「指定应用」gate, no target
+     * window, privacy block, aborted).
+     */
+    private fun finalizePending() {
+        val snapshot = synchronized(captureLock) {
+            val capture = pending ?: return
+            pending = null
+            capture.snapshot
+        }
+        persistAsync(snapshot)
     }
 
     /** Appends post-trigger samples and writes the capture out once nothing more will be added. */
