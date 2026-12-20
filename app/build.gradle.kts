@@ -61,8 +61,8 @@ android {
         // Self-use fork: based on upstream 花有谱 0.5.114-v6 (AldenHe/huayoupu-ledger
         // ea07c243198887b5c1131d29268c8ed0f7c0c13e). The -selfuse.N suffix keeps the
         // upstream tag semantics untouched while letting CI assert tag == "v" + versionName.
-        versionCode = 124
-        versionName = "0.5.114-v6-selfuse.4"
+        versionCode = 125
+        versionName = "0.5.114-v6-selfuse.5"
         buildConfigField("String", "LOCAL_OCR_ENGINE", "\"paddle-v6-tiny\"")
         buildConfigField("String", "LOCAL_OCR_LABEL", "\"PaddleOCR V6 Tiny\"")
         testInstrumentationRunner = providers.gradleProperty("ledgerTestRunner").getOrElse("androidx.test.runner.AndroidJUnitRunner")

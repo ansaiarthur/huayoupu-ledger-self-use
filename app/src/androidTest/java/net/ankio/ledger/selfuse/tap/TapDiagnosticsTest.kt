@@ -28,6 +28,11 @@ class TapDiagnosticsTest {
         assertTrue(tap.has("peakCount"))
         assertTrue(tap.has("triggerCount"))
         assertTrue(tap.has("gyroResetCount"))
+        // 2026-12-20: the selected-app gate and the per-trigger waveform list.
+        assertTrue(tap.has("packages"))
+        assertTrue(tap.getJSONArray("packages").length() >= 1)
+        assertTrue(report.has("tapTriggers"))
+        assertEquals("no trigger recorded yet in this test process", 0, report.getJSONArray("tapTriggers").length())
         val events = report.getJSONArray("tapEvents")
         assertTrue("expected at least the inspect event we just recorded", events.length() >= 1)
         val last = events.getJSONObject(events.length() - 1)

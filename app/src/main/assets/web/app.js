@@ -14,7 +14,7 @@ function controlBounds(control){if(!control?.getBoundingClientRect)return null;c
 function clickOrigin(){return Date.now()-lastControlAt<1200?controlBounds(lastControl):null}
 function nativeOrigin(control){const r=controlBounds(control);if(!r)return '{}';const left=Math.max(0,r.left),top=Math.max(0,r.top),width=Math.max(0,Math.min(innerWidth,r.left+r.width)-left),height=Math.max(0,Math.min(innerHeight,r.top+r.height)-top);return JSON.stringify({left,top,width,height,radius:Math.min(r.radius,width/2,height/2),viewportWidth:innerWidth})}
 document.addEventListener('click',e=>{const control=e.target.closest('button,[role="button"]');if(control){lastControl=control;lastControlAt=Date.now()}},true);
-let automatic={enabled:false,applications:[]},screenshotStorage={},captureHealth={enabled:false,ready:false},tapRecognition={enabled:false,permitted:false,status:'disabled',sensitivity:50,lastStrength:0};
+let automatic={enabled:false,applications:[]},screenshotStorage={},captureHealth={enabled:false,ready:false},tapRecognition={enabled:false,permitted:false,status:'disabled',sensitivity:50,lastStrength:0,packages:[],packageLabels:{}};
 let records=[],channels={},accounts=[],bankOptions=[],customCategories={expense:[],income:[]},automationRunning=false,filter='expense',page='ledger',month=localMonth(Date.now()),draft=null,working=false,importError='',previewUrl='',timer;
 const captureName=r=>String(r.origin||'').startsWith('tap:')?'敲一敲':r.captureMode==='page'||['page_auto','wechat_auto','payment_auto'].some(origin=>String(r.origin||'').startsWith(origin))||/^(page_auto|wechat_auto|payment_auto)/.test(String(r.diagnostic?.trigger||''))?'自动记账':sourceNames[r.source];
 const sourceNames={OCR:'摇一摇',IMAGE:'图片导入',SMS:'自动 · 短信',NOTIFICATION:'自动 · 通知',MANUAL:'手动'};
@@ -180,7 +180,13 @@ function drawSettings(){
   if(sensitivityRange){const value=Number(tap.sensitivity??50);sensitivityRange.value=String(value);const out=document.querySelector('[data-tap-sensitivity-value]');if(out)out.textContent=String(value)}
   const strength=document.querySelector('[data-tap-strength]');
   if(strength)strength.textContent=Number(tap.lastStrength||0)>0?'最近一次检测强度 '+Number(tap.lastStrength).toFixed(1):'';
- }
+  }
+  const tapAppsSummary=$('tap-apps-summary');
+  if(tapAppsSummary){
+    // The snapshot carries the selection; only when labels are missing, read the app list (at most every 5 s).
+    if(Date.now()-tapAppLabelsAt>5000&&(!Array.isArray(tapRecognition?.packages)||tapRecognition.packages.some(p=>typeof tapRecognition.packageLabels?.[p]!=='string'))){tapAppLabelsAt=Date.now();if(!tapAppsLoad())tapAppsSync()}
+    const text=tapAppSummary();if(tapAppsSummary.textContent!==text)tapAppsSummary.textContent=text;
+  }
 }
 function drawChart(list,now=new Date(),aggregated=null){
  const [year,mo]=month.split('-').map(Number),days=new Date(year,mo,0).getDate(),current=localMonth(now.getTime());
@@ -221,7 +227,7 @@ function refresh(){
   viewKey=result.viewKey||'';dataRevision=result.dataRevision||'';loadedScope=scope;
   ledgerView=result.ledgerView||null;
   if(retainTail&&ledgerView){ledgerView.hasMore=previousView.hasMore;ledgerView.nextCursor=previousView.nextCursor}
-  recognitionTasks=result.recognitionTasks||[];channels=result.channels;accounts=result.accounts||[];bankOptions=result.bankOptions||[];customCategories=result.customCategories||{expense:[],income:[]};automationRunning=!!result.automationRunning;automatic=result.automatic||{enabled:false,applications:[]};screenshotStorage=result.screenshotStorage||{};captureHealth=result.captureHealth||{enabled:false,ready:false};tapRecognition=result.tapRecognition||{enabled:false,permitted:false,status:'disabled',sensitivity:50,lastStrength:0};
+  recognitionTasks=result.recognitionTasks||[];channels=result.channels;accounts=result.accounts||[];bankOptions=result.bankOptions||[];customCategories=result.customCategories||{expense:[],income:[]};automationRunning=!!result.automationRunning;automatic=result.automatic||{enabled:false,applications:[]};screenshotStorage=result.screenshotStorage||{};captureHealth=result.captureHealth||{enabled:false,ready:false};tapRecognition=result.tapRecognition||{enabled:false,permitted:false,status:'disabled',sensitivity:50,lastStrength:0,packages:[],packageLabels:{}};
   MonthlyBudget.update(result.monthlyBudgetCents);
   showUndo(result.pendingDeletion);render();syncTaskEditor();syncRecordHistory();return true;
  }catch(_){notify('账本读取失败，请重试');return false}
@@ -354,12 +360,12 @@ function closeSheet(animate=true){
  const finish=()=>{FluidMotion.stop(panel);panel.close();RecordExperience.restoreSupplement();UiScroll.clear($('sheet-content'));$('sheet-content').textContent='';panel.classList.remove('capture-viewer','sheet-closing','native-picker-sheet');sheetClosing=false;if(panel._returnControl?.isConnected)panel._returnControl.focus({preventScroll:true})};
  if(animate)FluidMotion.run(panel,sheetAnchor,true,finish,null);else finish();
 }
-$('sheet').addEventListener('cancel',e=>{e.preventDefault();if(!BillReportUI.back())closeSheet()});
+$('sheet').addEventListener('cancel',e=>{e.preventDefault();if(!BillReportUI.back()&&!tapAppsBack())closeSheet()});
 $('sheet').addEventListener('click',e=>{if(e.target===$('sheet')){const r=$('sheet').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeSheet()}});
 function about(){if(native?.aboutFrom)native.aboutFrom(nativeOrigin(document.querySelector('.about-app')));else if(native)native.about();else showSheet('关于花有谱','<p class="sheet-copy">花有谱 · 少点手动，收支有谱</p>')}
 function submitDraft(confirmDuplicate=false){if(draft?.refund&&draft.state!=='POSTED'){chooseRefundTarget();return}if(working){notify('正在识别，请稍候');return}const values=readDraft();$('amount').parentElement.classList.remove('error-field');if(!/^\d+(\.\d{1,2})?$/.test(values.amount)||(Number(values.amount)<0||(Number(values.amount)===0&&!(draft?.refund&&draft.state==='POSTED'&&draft.amountCents===0)))){$('amount').parentElement.classList.add('error-field');$('amount').focus();notify('请输入大于零、最多两位小数的金额');return}if(!Number.isFinite(values.occurredAt)){$('occurred-at').focus();notify('请选择有效交易时间');return}if(!native){notify('请在 Android 应用中保存账单');return}const result=JSON.parse(native.save(JSON.stringify({...values,id:draft?.id||0,recognitionTaskId:draft?.recognitionTaskId||0,confirmDuplicate})));if(result.duplicateRequired){showSheet('疑似重复，仍然保存？','<p class="sheet-copy">这笔账单可能已从其他渠道记录，请核对后再确认。</p><div class="sheet-actions"><button onclick="closeSheet()">返回核对</button><button class="primary" id="confirm-duplicate">仍然保存</button></div>');$('confirm-duplicate').onclick=()=>submitDraft(true);return}if(!result.ok){notify(result.error||'保存失败，请重试');return}const edited=draft?.state==='POSTED';filter=values.direction==='INCOME'?'income':'expense';refresh();cancelEditor(true);notify(edited?'修改已保存':'记账成功')}
 function restoreState(state){if(!state)return;month=/^\d{4}-\d{2}$/.test(state.month)?state.month:month;filter=state.filter==='income'?'income':'expense';draft=state.draft||null;editorBaseline=typeof state.editorBaseline==='string'?state.editorBaseline:null;if(draft)updateEditor();previewUrl=state.previewUrl||'';if(state.manual){manualType=state.manual.type==='income'?'income':'expense';manualCategory=state.manual.category||'餐饮';$('manual-amount').value=state.manual.amount||'';$('manual-note').value=state.manual.note||'';$('manual-note-count').textContent=$('manual-note').value.length+'/500'}statsType=['expense','income','all'].includes(state.statsType)?state.statsType:'expense';statsReimbursement=['','required','notRequired'].includes(state.statsReimbursement)?state.statsReimbursement:'';rankingType=state.rankingType==='income'?'income':'expense';assetsHidden=!!state.assetsHidden;go(['ledger','import','settings','manual','stats','assets','account-detail'].includes(state.page)?state.page:'ledger');refresh();if(draft){updateEditor();if(state.recordPanel)showRecordPanel(null)}if(state.manualPanel)beginManual(false);RecordExperience.restore(state.manualSelection);AccountExperience.restore(state.accountDetail);BillReportUI.restore(state.billReport);remember()}
-window.LedgerUI={getState,back(){if(BillReportUI.back())return true;if($('stats-reimbursement').open){$('stats-reimbursement').open=false;$('stats-reimbursement').querySelector('summary').focus();return true}if(window.LedgerSetup?.isOpen()){window.LedgerSetup.close();return true}if($('sheet').open){closeSheet();return true}if(manualOpen||manualClosing){if(!manualClosing)closeManual();return true}if(recordPanelOpen||recordPanelClosing){if(!recordPanelClosing)cancelEditor();return true}if(searching){setSearchOpen(false);return true}if(page==='account-detail'){go('assets');return true}if(page!=='ledger'){go('ledger');return true}return false},event(type,data){switch(type){case'billReport':BillReportUI.result(data);break;case'reportExport':BillReportUI.exportResult(data);break;case'fileOperation':if(data){showSheet('文件处理中',`<div class="export-progress" role="status"><span class="recognition-spinner" aria-hidden="true"></span><p>${escapeText(data)}…</p></div>`);$('sheet').dataset.fileOperation='true'}else if($('sheet').dataset.fileOperation){closeSheet();delete $('sheet').dataset.fileOperation}break;case'permissionSetup':window.LedgerSetup?.render(data);break;case'fontScale':document.body.classList.toggle('large-text',data>=1.4);document.body.style.setProperty('--scaled-fab-font',`${35/Math.max(1,data)}px`);break;case'refresh':if(refresh()){if(page==='stats')drawStats();if(page==='assets')drawAssets();if(page==='account-detail')AccountExperience.renderDetail();if(page==='manual')drawCategories()}break;case'navigate':go(data);break;case'message':notify(data);break;case'restoreState':restoreState(data);break;case'openRecord':openRecord(data,true);break;case'preview':previewUrl=data.url;updateEditor();break;case'importStatus':working=!!data.working;if(working){newDraft();if(data.taskId){draft.recognitionTaskId=data.taskId;draft.taskStatus='CAPTURING'}go('import')}if(data.error)importError=String(data.error);updateEditor();break;case'importError':working=false;importError=typeof data==='string'?data:String(data?.error||'识别失败，请重新选择截图重试');updateEditor();break}}};
+window.LedgerUI={getState,back(){if(BillReportUI.back())return true;if($('stats-reimbursement').open){$('stats-reimbursement').open=false;$('stats-reimbursement').querySelector('summary').focus();return true}if(window.LedgerSetup?.isOpen()){window.LedgerSetup.close();return true}if($('sheet').open){if(!tapAppsBack())closeSheet();return true}if(manualOpen||manualClosing){if(!manualClosing)closeManual();return true}if(recordPanelOpen||recordPanelClosing){if(!recordPanelClosing)cancelEditor();return true}if(searching){setSearchOpen(false);return true}if(page==='account-detail'){go('assets');return true}if(page!=='ledger'){go('ledger');return true}return false},event(type,data){switch(type){case'billReport':BillReportUI.result(data);break;case'reportExport':BillReportUI.exportResult(data);break;case'fileOperation':if(data){showSheet('文件处理中',`<div class="export-progress" role="status"><span class="recognition-spinner" aria-hidden="true"></span><p>${escapeText(data)}…</p></div>`);$('sheet').dataset.fileOperation='true'}else if($('sheet').dataset.fileOperation){closeSheet();delete $('sheet').dataset.fileOperation}break;case'permissionSetup':window.LedgerSetup?.render(data);break;case'fontScale':document.body.classList.toggle('large-text',data>=1.4);document.body.style.setProperty('--scaled-fab-font',`${35/Math.max(1,data)}px`);break;case'refresh':if(refresh()){if(page==='stats')drawStats();if(page==='assets')drawAssets();if(page==='account-detail')AccountExperience.renderDetail();if(page==='manual')drawCategories()}break;case'navigate':go(data);break;case'message':notify(data);break;case'restoreState':restoreState(data);break;case'openRecord':openRecord(data,true);break;case'preview':previewUrl=data.url;updateEditor();break;case'importStatus':working=!!data.working;if(working){newDraft();if(data.taskId){draft.recognitionTaskId=data.taskId;draft.taskStatus='CAPTURING'}go('import')}if(data.error)importError=String(data.error);updateEditor();break;case'importError':working=false;importError=typeof data==='string'?data:String(data?.error||'识别失败，请重新选择截图重试');updateEditor();break}}};
 document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;viewLimit=200;refresh();remember()});
 document.querySelectorAll('[data-channel]').forEach(s=>s.onclick=()=>setChannel(s.dataset.channel,s.getAttribute('aria-checked')!=='true'));
 const tapRecognitionToggle=document.querySelector('[data-tap-recognition]');
@@ -427,6 +433,91 @@ function showBillExport(){
  $('export-start').onclick=()=>{if(!native?.exportBills){notify('请在 Android 应用中导出');return}const format=document.querySelector('input[name="export-format"]:checked').value;closeSheet();native.exportBills(format)};
 }
 $('backup').onclick=showDataTools;
+// 指定应用: back-tap recognition only answers while a selected app is in the foreground.
+// tapAppsCache is the last known good app list; every change is saved through the bridge at once.
+const TAP_APP_LIMIT=50,TAP_DEFAULT_APPS={'com.tencent.mm':['微信','weixin'],'com.eg.android.AlipayGphone':['支付宝','alipay']};
+let tapAppsCache=null,tapAppLabelsAt=0,tapIconQueue=[],tapIconTimer=0;
+const tapAppIcons=new Map(),tapAppImage=icon=>typeof icon==='string'&&/^data:image\/png;base64,[\w+/=]+$/.test(icon)?icon:'';
+function tapAppsLoad(){
+  if(!native?.tapApps)return '请在 Android 应用中设置';
+  try{
+    const result=JSON.parse(native.tapApps()),list=value=>Array.isArray(value)?value:[];
+    if(!result?.ok)return result?.error||'应用列表读取失败';
+    tapAppsCache={defaults:list(result.defaults).filter(p=>typeof p==='string'),selected:list(result.selected).filter(p=>typeof p==='string'),apps:list(result.apps).filter(a=>a&&typeof a.packageName==='string').map(a=>({packageName:a.packageName,label:String(a.label||TAP_DEFAULT_APPS[a.packageName]?.[0]||a.packageName),system:!!a.system}))};
+    return '';
+  }catch(_){return '应用列表读取失败，请重试'}
+}
+function tapAppsSync(){const labels={...(tapRecognition?.packageLabels||{})};(tapAppsCache?.selected||[]).forEach(p=>{const app=tapAppsCache.apps.find(a=>a.packageName===p);if(app)labels[p]=app.label});tapRecognition={...(tapRecognition||{}),packages:[...(tapAppsCache?.selected||[])],packageLabels:labels}}
+function tapAppLabel(packageName){const label=tapAppsCache?.apps.find(a=>a.packageName===packageName)?.label??tapRecognition?.packageLabels?.[packageName];return typeof label==='string'&&label?label:TAP_DEFAULT_APPS[packageName]?.[0]||packageName}
+function tapAppSummary(){
+  const tap=tapRecognition||{};if(!Array.isArray(tap.packages))return '';
+  const defaults=tapAppsCache?.defaults.length?tapAppsCache.defaults:Object.keys(TAP_DEFAULT_APPS),rank=p=>{const i=defaults.indexOf(p);return i<0?defaults.length:i},packages=tap.packages.filter(p=>typeof p==='string').sort((a,b)=>rank(a)-rank(b));
+  if(!packages.length)return '未选择';
+  const names=packages.map(p=>{const label=tap.packageLabels?.[p];return typeof label==='string'&&label?label:TAP_DEFAULT_APPS[p]?.[0]||p});
+  return names.length<=2?names.join('、'):names.slice(0,2).join('、')+' +'+(names.length-2);
+}
+// App icons are costly on the native side: request them only for rendered rows, a few per tick.
+function tapAppIcon(packageName,badge=''){
+  const icon=tapAppIcons.get(packageName),image=tapAppImage(icon),brand=TAP_DEFAULT_APPS[packageName]?.[1];
+  if(icon===undefined&&!tapIconQueue.includes(packageName)){tapIconQueue.push(packageName);clearTimeout(tapIconTimer);tapIconTimer=setTimeout(tapIconsFetch,60)}
+  return `<span class="tap-app-icon"${icon===undefined?' data-tap-icon="'+escapeText(packageName)+'"':''}>${image?`<img src="${image}" alt="" decoding="async"/>`:`<i class="${brand?'fa-brands':'fa-solid'} fa-${brand||'mobile-screen-button'} tap-app-placeholder" aria-hidden="true"></i>`}${badge}</span>`;
+}
+function tapIconsFetch(){
+  const started=performance.now();
+  while(tapIconQueue.length&&performance.now()-started<8){
+    const packageName=tapIconQueue.shift(),icons=[...document.querySelectorAll('[data-tap-icon]')].filter(e=>e.dataset.tapIcon===packageName);
+    if(!icons.length)continue;
+    let icon='';try{icon=native?.tapAppIcon?.(packageName)||''}catch(_){}
+    icon=tapAppImage(icon);tapAppIcons.set(packageName,icon);
+    if(icon)icons.forEach(e=>{e.querySelector('.tap-app-placeholder')?.replaceWith(Object.assign(document.createElement('img'),{src:icon,alt:'',decoding:'async'}));delete e.dataset.tapIcon});
+  }
+  if(tapIconQueue.length)tapIconTimer=setTimeout(tapIconsFetch,16);
+}
+function tapAppsToggle(packageName,redraw){
+  const cache=tapAppsCache;if(!cache||!native?.setTapPackages){notify('请在 Android 应用中设置');redraw();return}
+  const on=cache.selected.includes(packageName);
+  if(!on&&cache.selected.length>=TAP_APP_LIMIT){notify(`最多可选择 ${TAP_APP_LIMIT} 个应用`);redraw();return}
+  let failure='应用设置失败';
+  try{const result=JSON.parse(native.setTapPackages(JSON.stringify(on?cache.selected.filter(p=>p!==packageName):[...cache.selected,packageName])));if(result?.ok&&Array.isArray(result.selected)){cache.selected=result.selected.filter(p=>typeof p==='string');tapAppsSync();drawSettings();redraw();return}failure=result?.error||failure}catch(_){}
+  notify(failure);redraw();
+}
+const tapAppsNote=()=>`最多可选择 ${TAP_APP_LIMIT} 个应用，已选 ${tapAppsCache.selected.length} 个`;
+function tapAppsMarkup(){
+  const cache=tapAppsCache,defaults=cache.defaults.length?cache.defaults:Object.keys(TAP_DEFAULT_APPS);
+  const chip=(packageName,{selected=false,installed=true,remove=false})=>{const label=tapAppLabel(packageName),badge=remove?'<i class="fa-solid fa-xmark tap-app-remove" aria-hidden="true"></i>':selected?'<i class="fa-solid fa-check tap-app-badge" aria-hidden="true"></i>':'';return `<button type="button" class="tap-app-chip" data-tap-app="${escapeText(packageName)}" aria-pressed="${selected}"${installed?'':' disabled aria-label="'+escapeText(label)+'，未安装"'}>${tapAppIcon(packageName,badge)}<span class="tap-app-name">${escapeText(label)}${installed?'':'<small>未安装</small>'}</span></button>`};
+  return `<div class="tap-apps-sheet"><p class="sheet-copy">敲一敲识别只在这些应用打开时响应；在其它应用里敲击不会截图，也不会提示。</p><section class="tap-apps-group" role="group" aria-labelledby="tap-apps-defaults"><h3 id="tap-apps-defaults">默认应用</h3><div class="tap-app-chips">${defaults.map(p=>chip(p,{selected:cache.selected.includes(p),installed:cache.apps.some(a=>a.packageName===p)})).join('')}</div></section><section class="tap-apps-group" role="group" aria-labelledby="tap-apps-extra"><h3 id="tap-apps-extra">可添加应用</h3><div class="tap-app-chips">${cache.selected.filter(p=>!defaults.includes(p)).map(p=>chip(p,{selected:true,remove:true})).join('')}<button type="button" class="tap-app-add" id="tap-apps-add" aria-label="添加应用"><i class="fa-solid fa-plus" aria-hidden="true"></i></button></div></section>${cache.selected.length?'':'<p class="tap-apps-warning" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>未选择应用时，敲一敲不会响应</span></p>'}<p class="tap-apps-note"${cache.selected.length>=TAP_APP_LIMIT-10?'':' hidden'}>${tapAppsNote()}</p></div>`;
+}
+function tapAppsBind(){
+  $('sheet-content').querySelectorAll('[data-tap-app]').forEach(b=>b.onclick=()=>tapAppsToggle(b.dataset.tapApp,tapAppsRedraw));
+  const add=$('tap-apps-add');if(add)add.onclick=showTapAppPicker;
+}
+// Re-render from the last known good state, keeping scroll and keyboard focus.
+function tapAppsRedraw(){
+  const content=$('sheet-content'),top=content.scrollTop,focus=document.activeElement?.dataset?.tapApp;
+  content.innerHTML=tapAppsMarkup();tapAppsBind();content.scrollTop=top;
+  if(focus)([...content.querySelectorAll('[data-tap-app]')].find(b=>b.dataset.tapApp===focus)||$('tap-apps-add'))?.focus({preventScroll:true});
+}
+function showTapApps(reuse=false){
+  if(!reuse||!tapAppsCache){const error=tapAppsLoad();if(error){notify(error);return}}
+  showSheet('指定应用',tapAppsMarkup());tapAppsBind();
+}
+function showTapAppPicker(){
+  if(!tapAppsCache)return showTapApps();
+  showSheet('添加应用',`<div class="tap-apps-picker"><div class="tap-apps-search"><button type="button" class="tap-apps-back" id="tap-apps-back" aria-label="返回指定应用"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button><input type="search" class="tap-apps-input" id="tap-app-search" placeholder="搜索应用" aria-label="搜索应用" autocomplete="off" enterkeyhint="search"/></div><div class="tap-app-list" id="tap-app-list" role="group" aria-label="应用列表"></div><p class="tap-apps-note" id="tap-apps-note" hidden></p></div>`);
+  $('tap-apps-back').onclick=tapAppsBack;
+  const syncNote=()=>{const note=$('tap-apps-note');note.hidden=tapAppsCache.selected.length<TAP_APP_LIMIT-10;note.textContent=tapAppsNote()};
+  const draw=()=>{
+    const query=$('tap-app-search').value.trim().toLowerCase(),match=a=>!query||a.label.toLowerCase().includes(query)||a.packageName.toLowerCase().includes(query),user=tapAppsCache.apps.filter(a=>!a.system&&match(a)),system=tapAppsCache.apps.filter(a=>a.system&&match(a));
+    const row=a=>`<button type="button" class="tap-app-row" data-tap-app="${escapeText(a.packageName)}" aria-pressed="${tapAppsCache.selected.includes(a.packageName)}">${tapAppIcon(a.packageName)}<span class="tap-app-text"><b>${escapeText(a.label)}</b><small>${escapeText(a.packageName)}</small></span><i class="fa-solid fa-check tap-app-check" aria-hidden="true"></i></button>`;
+    $('tap-app-list').innerHTML=user.length||system.length?user.map(row).join('')+(system.length?`<h3 class="tap-app-caption">系统应用</h3>${system.map(row).join('')}`:''):'<p class="tap-apps-empty">没有找到匹配的应用</p>';
+    $('tap-app-list').querySelectorAll('[data-tap-app]').forEach(b=>b.onclick=()=>{const packageName=b.dataset.tapApp;tapAppsToggle(packageName,()=>{b.setAttribute('aria-pressed',String(tapAppsCache.selected.includes(packageName)));syncNote()})});
+    syncNote();
+  };
+  $('tap-app-search').oninput=draw;draw();
+}
+// System back and the sheet back button return from the picker to the app list.
+function tapAppsBack(){if(!document.querySelector('.tap-apps-picker'))return false;showTapApps(true);$('tap-apps-add')?.focus({preventScroll:true});return true}
+$('tap-apps').onclick=()=>showTapApps();
 document.querySelectorAll('[data-payment-app]').forEach(button=>button.onclick=()=>{if(!native?.setPaymentApplication){notify('请在 Android 应用中设置支付自动识别');return}native.setPaymentApplication(button.dataset.paymentApp,button.getAttribute('aria-checked')!=='true');});
 document.querySelectorAll('[data-channel-info]').forEach(b=>b.onclick=()=>{const key=b.dataset.channelInfo,state=channels[key]||{};if(key==='ocr'&&state.enabled&&captureHealth.enabled&&!captureHealth.ready&&native?.repairCapture){native.repairCapture();return}if(key==='ocr'&&state.enabled&&native?.shakeStatus){native.shakeStatus();return}if(!state.enabled&&state.permitted)revokeChannel(key);else setChannel(key,!state.enabled)});
 document.querySelector('.scanner').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();viewOrPickImage()}};

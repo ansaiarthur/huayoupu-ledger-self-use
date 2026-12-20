@@ -4,248 +4,284 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.sin
 
 class TapGestureDetectorTest {
-    /** Feed 200 Hz samples; a peak replaces z=9.8 with 30.0 for exactly one sample. */
-    private fun feed(detector: TapGestureDetector, peaks: List<Long>, until: Long): List<Long> {
+    private val dt = 2L
+    private val gravity = 9.80665f
+
+    // ---- synthetic signals (illustrative models, 2 ms sampling like the phone delivers) -------
+
+    /** Gravity in phone axes for a pitch (0 = flat on a table, 90 = upright) and a roll. */
+    private fun gravityVector(pitchDeg: Float, rollDeg: Float = 0f): FloatArray {
+        val pitch = Math.toRadians(pitchDeg.toDouble())
+        val roll = Math.toRadians(rollDeg.toDouble())
+        return floatArrayOf(
+            (gravity * cos(pitch) * sin(roll)).toFloat(),
+            (gravity * sin(pitch)).toFloat(),
+            (gravity * cos(pitch) * cos(roll)).toFloat(),
+        )
+    }
+
+    /** A knock on the back: 6 ms half-sine body followed by a 150 Hz structural ring, along z. */
+    private fun knock(t: Long, t0: Long, amp: Float): Float {
+        val d = t - t0
+        if (d < 0) return 0f
+        if (d <= 6L) return amp * sin(PI * d / 6.0).toFloat()
+        val e = d - 6
+        return (amp * 0.8f * exp(-e / 12.0) * sin(2 * PI * 150 * e / 1000.0)).toFloat()
+    }
+
+    /** A light tap on the screen: a 4 ms half-sine blip along z. */
+    private fun blip(t: Long, t0: Long, amp: Float): Float {
+        val d = t - t0
+        return if (d in 0..4L) amp * sin(PI * d / 4.0).toFloat() else 0f
+    }
+
+    /** Rests upright with impulses along z at [times], optionally on top of another [base] signal. */
+    private fun impulses(times: List<Long>, amp: Float, shape: (Long, Long, Float) -> Float, base: ((Long) -> FloatArray)? = null): (Long) -> FloatArray = { t ->
+        val extra = times.sumOf { shape(t, it, amp).toDouble() }.toFloat()
+        val b = base?.invoke(t) ?: gravityVector(75f)
+        floatArrayOf(b[0], b[1], b[2] + extra)
+    }
+
+    private fun knocks(times: List<Long>, amp: Float, base: ((Long) -> FloatArray)? = null) = impulses(times, amp, ::knock, base)
+
+    /** Phone held in the swinging hand: multi-axis acceleration at the stride harmonics. */
+    private fun walking(amp: Float, strideHz: Double, seed: Long = 1L): (Long) -> FloatArray {
+        val random = Random(seed)
+        val w = 2 * PI * strideHz / 1000.0
+        return { t ->
+            val tw = w * t
+            val ax = (amp * sin(tw + 0.4) + 0.25f * amp * sin(2 * tw)).toFloat()
+            val ay = (0.6f * amp * sin(2 * tw + 1.1) + 0.15f * amp * sin(3 * tw)).toFloat()
+            val az = (0.8f * amp * sin(tw + 2.0) + 0.2f * amp * sin(4 * tw)).toFloat()
+            val g = gravityVector(60f + 6f * sin(tw + 0.5).toFloat(), 15f * sin(tw).toFloat())
+            floatArrayOf(
+                ax + g[0] + random.nextGaussian().toFloat() * 0.02f,
+                ay + g[1] + random.nextGaussian().toFloat() * 0.02f,
+                az + g[2] + random.nextGaussian().toFloat() * 0.02f,
+            )
+        }
+    }
+
+    private fun smoothstep(u: Double): Double { val c = u.coerceIn(0.0, 1.0); return c * c * (3 - 2 * c) }
+
+    /** Rest flat -> lift -> rotate upright -> held in front of the face with slow hand drift. */
+    private fun pickup(lift: Float, rotateMs: Long, drift: Float): (Long) -> FloatArray {
+        val frequencies = listOf(1.1, 1.7, 2.6, 3.4, 4.2)
+        return { t ->
+            var pitch = 0f
+            val motion = FloatArray(3)
+            if (t >= 1650) frequencies.forEachIndexed { index, hz ->
+                for (axis in 0..2) motion[axis] += (drift / 3f) * sin(2 * PI * hz * t / 1000.0 + index * 1.7 + axis * 2.1).toFloat()
+            }
+            if (t in 1000L until 1600L) motion[2] += lift * sin(2 * PI * (t - 1000) / 600.0).toFloat()
+            if (t in 1250L until 1250L + rotateMs) pitch = (75.0 * smoothstep((t - 1250.0) / rotateMs)).toFloat()
+            else if (t >= 1250L + rotateMs) pitch = 75f
+            val g = gravityVector(pitch)
+            floatArrayOf(motion[0] + g[0], motion[1] + g[1], motion[2] + g[2])
+        }
+    }
+
+    /** Feeds [signal] from 0 to [untilMs]; the detector is armed from [armedFromMs]. */
+    private fun feed(detector: TapGestureDetector, untilMs: Long, armedFromMs: Long = 0L, signal: (Long) -> FloatArray): List<Long> {
         val found = mutableListOf<Long>()
         var t = 0L
-        val peakSet = peaks.toSet()
-        while (t <= until) {
-            val z = if (t in peakSet) 30f else 9.8f
-            if (detector.sample(t, 0f, 0f, z)) found.add(t)
-            t += 5L
+        while (t <= untilMs) {
+            val a = signal(t)
+            if (detector.sample(t, a[0], a[1], a[2], armed = t >= armedFromMs)) found.add(t)
+            t += dt
         }
         return found
     }
 
-    @Test fun threeSeparatedPeaksInWindowTriggerOnce() {
-        val detector = TapGestureDetector()
-        assertEquals(listOf(700L), feed(detector, listOf(500L, 600L, 700L), 1_500L))
+    private fun record(detector: TapGestureDetector): MutableList<String> {
+        val kinds = mutableListOf<String>()
+        detector.onEvent = { kind, _, _, _, _ -> kinds.add(kind) }
+        return kinds
     }
 
-    @Test fun constantGravityDoesNotTrigger() {
+    private fun triple(first: Long, gap1: Long, gap2: Long, amp: Float = 20f, base: ((Long) -> FloatArray)? = null): (Long) -> FloatArray =
+        knocks(listOf(first, first + gap1, first + gap1 + gap2), amp, base)
+
+    // ---- real knocks ------------------------------------------------------------------------
+
+    @Test fun threeKnocksAt326And331msTriggerOnce() {
+        // The spacing of the one deliberate triple that succeeded in the 2026-12-20 logs.
         val detector = TapGestureDetector()
-        assertTrue(feed(detector, emptyList(), 5_000L).isEmpty())
+        val triggered = feed(detector, 3_000L, signal = triple(1_000L, 331L, 326L))
+        assertEquals(triggered.toString(), 1, triggered.size)
+        assertTrue(triggered[0].toString(), triggered[0] in 1_657L..1_700L)
     }
 
-    @Test fun tooShortGapIsNotACount() {
-        val detector = TapGestureDetector()
-        assertTrue(feed(detector, listOf(500L, 550L, 650L), 1_500L).isEmpty())
-    }
-
-    @Test fun tooLongGapStartsANewSequence() {
-        val detector = TapGestureDetector()
-        assertTrue(feed(detector, listOf(500L, 900L, 1_000L), 1_500L).isEmpty())
-    }
-
-    @Test fun fullWindowAt700msStillTriggers() {
-        val detector = TapGestureDetector()
-        assertEquals(listOf(1_200L), feed(detector, listOf(500L, 850L, 1_200L), 1_500L))
-    }
-
-    @Test fun cooldownPreventsASecondSequenceWithin1500ms() {
-        val detector = TapGestureDetector()
-        val triggered = feed(detector, listOf(500L, 600L, 700L, 800L, 900L, 1_000L, 2_210L, 2_310L, 2_410L), 3_000L)
-        assertEquals(listOf(700L, 2_410L), triggered)
-    }
-
-    @Test fun weakPeaksBelowThresholdAreIgnored() {
-        val detector = TapGestureDetector()
-        var t = 0L
-        var triggered = false
-        while (t <= 1_500L) {
-            val z = if (t in setOf(500L, 600L, 700L)) 10.5f else 9.8f
-            triggered = triggered || detector.sample(t, 0f, 0f, z)
-            t += 5L
+    @Test fun naturalRhythmUpTo500msTriggers() {
+        // 377/348 ms is the rhythm the old 350 ms limit rejected (sequence_restarted in the logs).
+        for (gaps in listOf(377L to 348L, 450L to 450L, 150L to 150L, 120L to 480L)) {
+            val detector = TapGestureDetector()
+            val triggered = feed(detector, 3_500L, signal = triple(1_000L, gaps.first, gaps.second))
+            assertEquals("gaps $gaps -> $triggered", 1, triggered.size)
         }
-        assertFalse(triggered)
     }
 
-    @Test fun sensitivityMapsToThreshold() {
-        assertEquals(2.5f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
-        assertEquals(6.0f, TapGestureDetector.thresholdForSensitivity(0), 0.0001f)
-        assertTrue(TapGestureDetector.thresholdForSensitivity(100) < TapGestureDetector.thresholdForSensitivity(50))
-        assertTrue(TapGestureDetector.thresholdForSensitivity(0) > TapGestureDetector.thresholdForSensitivity(50))
-    }
-
-    @Test fun higherSensitivityDetectsSmallerPeak() {
-        fun run(sensitivity: Int): Boolean {
-            val detector = TapGestureDetector(sensitivity = sensitivity)
-            var t = 0L
-            var hit = false
-            while (t <= 1_500L) {
-                // +2.2 m/s² linear peak: below the default 2.5 threshold, above 1.0 at sens 100.
-                val z = if (t in setOf(500L, 600L, 700L)) 12.0f else 9.8f
-                hit = hit || detector.sample(t, 0f, 0f, z)
-                t += 5L
-            }
-            return hit
+    @Test fun slowRhythmAndTwoKnocksDoNotTrigger() {
+        for (gaps in listOf(600L to 600L, 520L to 300L, 300L to 520L)) {
+            val detector = TapGestureDetector()
+            assertTrue("gaps $gaps", feed(detector, 3_500L, signal = triple(1_000L, gaps.first, gaps.second)).isEmpty())
         }
-        assertFalse(run(50))
-        assertTrue(run(100))
+        val detector = TapGestureDetector()
+        assertTrue(feed(detector, 3_500L, signal = knocks(listOf(1_000L, 1_400L), 20f)).isEmpty())
     }
 
-    @Test fun resetDropsPartialSequence() {
+    @Test fun weakKnocksBelowTheThresholdDoNotTrigger() {
         val detector = TapGestureDetector()
-        var t = 0L
-        while (t < 800L) { detector.sample(t, 0f, 0f, if (t == 500L || t == 600L) 30f else 9.8f); t += 5L }
-        detector.reset()
-        var hit = false
-        while (t <= 1_200L) { hit = hit || detector.sample(t, 0f, 0f, if (t == 900L || t == 1_000L) 30f else 9.8f); t += 5L }
-        assertFalse(hit)
+        assertTrue(feed(detector, 3_000L, signal = triple(1_000L, 330L, 330L, amp = 3f)).isEmpty())
+    }
+
+    // ---- motion that used to trigger ---------------------------------------------------------
+
+    @Test fun walkingWithThePhoneInHandNeverTriggers() {
+        for (amp in listOf(2f, 4f, 6f, 8f, 10f)) for (stride in listOf(1.7, 1.9, 2.1)) {
+            val detector = TapGestureDetector()
+            val kinds = record(detector)
+            val triggered = feed(detector, 20_000L, signal = walking(amp, stride))
+            assertTrue("amp $amp stride $stride -> $triggered", triggered.isEmpty())
+            if (amp == 6f && stride == 1.9) assertFalse(" impulses seen while walking: $kinds", kinds.contains(TapGestureDetector.EVENT_PEAK))
+        }
+    }
+
+    @Test fun pickingThePhoneUpAndUnlockingNeverTriggers() {
+        // The listener arms in the middle of the lift: that was the v4 "unlock triggers it" case.
+        for (rotate in listOf(400L, 300L)) for (lift in listOf(3f, 6f, 9f)) for (drift in listOf(0f, 2f, 4f)) for (armed in listOf(1_200L, 1_350L)) {
+            val detector = TapGestureDetector()
+            val triggered = feed(detector, 6_000L, armedFromMs = armed, signal = pickup(lift, rotate, drift))
+            assertTrue("rotate $rotate lift $lift drift $drift armed $armed -> $triggered", triggered.isEmpty())
+        }
+    }
+
+    @Test fun lightScreenTapsDoNotTrigger() {
+        for (amp in listOf(5f, 7f)) {
+            val detector = TapGestureDetector()
+            val signal = impulses(listOf(1_000L, 1_325L, 1_653L), amp, ::blip)
+            assertTrue("amp $amp", feed(detector, 3_000L, signal = signal).isEmpty())
+        }
+    }
+
+    // ---- stillness gate and arming ------------------------------------------------------------
+
+    @Test fun knocksWhileWalkingAreRefusedByTheStillnessGate() {
+        // Three sharp shocks during a walk (bumps, steps): impulses, but the hand is not steady.
+        val detector = TapGestureDetector()
+        val kinds = record(detector)
+        val signal = triple(20_000L, 325L, 328L, amp = 20f, base = walking(5f, 1.9))
+        val triggered = feed(detector, 25_000L, signal = signal)
+        assertTrue(triggered.toString(), triggered.isEmpty())
+        assertTrue(kinds.toString(), kinds.contains(TapGestureDetector.EVENT_MOVING))
+        assertFalse(kinds.toString(), kinds.contains(TapGestureDetector.EVENT_PEAK))
+    }
+
+    @Test fun knocksDuringTheArmingSecondAreIgnoredAndLaterOnesStillTrigger() {
+        val detector = TapGestureDetector()
+        val signal = knocks(listOf(500L, 825L, 1_150L, 1_700L, 2_026L, 2_352L), 20f)
+        val triggered = feed(detector, 4_000L, armedFromMs = 1_000L, signal = signal)
+        // Only the second group (after arming, with 400 ms of stillness before its first knock) counts.
+        assertEquals(triggered.toString(), 1, triggered.size)
+        assertTrue(triggered[0].toString(), triggered[0] in 2_352L..2_400L)
+    }
+
+    @Test fun cooldownIgnoresAKnockWithin1500msOfATrigger() {
+        val detector = TapGestureDetector()
+        val signal = knocks(listOf(1_000L, 1_331L, 1_657L, 2_682L, 3_013L, 3_339L, 5_000L, 5_331L, 5_657L), 20f)
+        val triggered = feed(detector, 7_000L, signal = signal)
+        assertEquals(triggered.toString(), 2, triggered.size)
+    }
+
+    // ---- sensitivity, robustness, diagnostics ------------------------------------------------
+
+    @Test fun sensitivityMapsToTheImpulsePeak() {
+        assertEquals(9.0f, TapGestureDetector.thresholdForSensitivity(0), 0.0001f)
+        assertEquals(5.0f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
+        assertEquals(3.0f, TapGestureDetector.thresholdForSensitivity(100), 0.0001f)
+        assertTrue(TapGestureDetector.thresholdForSensitivity(30) > TapGestureDetector.thresholdForSensitivity(70))
+        assertEquals(5.0f, TapGestureDetector().threshold, 0.0001f)
+        // A 7 m/s² knock is about 4.3 m/s² after the high-pass: below the default, above 3.0.
+        assertTrue(feed(TapGestureDetector(sensitivity = 50), 3_000L, signal = triple(1_000L, 330L, 330L, amp = 7f)).isEmpty())
+        assertEquals(1, feed(TapGestureDetector(sensitivity = 100), 3_000L, signal = triple(1_000L, 330L, 330L, amp = 7f)).size)
+        assertEquals(1, feed(TapGestureDetector(sensitivity = 0), 3_000L, signal = triple(1_000L, 330L, 330L, amp = 20f)).size)
+    }
+
+    @Test fun sharpKnocksLikeTheRecordedTripleStillTriggerAtTheDefault() {
+        // 2026-12-20 12:17:48: a successful triple whose three knocks peaked at 22.81, 7.69 and
+        // 9.87 m/s² raw (one-sample shocks two milliseconds apart), gaps 331 and 326 ms. A sharp
+        // 2 ms shock passes the high-pass at ~0.7 of its raw amplitude, so all three clear 5.0.
+        val detector = TapGestureDetector()
+        // Even millisecond timestamps because the feed steps 2 ms at a time.
+        val peaks = listOf(1_000L to 22.81f, 1_332L to 7.69f, 1_658L to 9.87f)
+        val signal: (Long) -> FloatArray = { t ->
+            val g = gravityVector(75f)
+            val hit = peaks.firstOrNull { it.first == t }
+            floatArrayOf(g[0], g[1], g[2] + (hit?.second ?: 0f))
+        }
+        val triggered = feed(detector, 3_000L, signal = signal)
+        assertEquals(triggered.toString(), 1, triggered.size)
+        assertTrue(triggered[0].toString(), triggered[0] in 1_658L..1_700L)
     }
 
     @Test fun nonFiniteSamplesAreIgnored() {
         val detector = TapGestureDetector()
-        assertFalse(detector.sample(0L, Float.NaN, 0f, 9.8f))
-        assertFalse(detector.sample(5L, 0f, Float.POSITIVE_INFINITY, 9.8f))
-        assertEquals(2.5f, TapGestureDetector.thresholdForSensitivity(50), 0.0001f)
-        assertTrue(abs(TapGestureDetector.thresholdForSensitivity(100) - 1.0f) < 0.0001f)
+        assertFalse(detector.sample(0L, Float.NaN, 0f, gravity))
+        assertFalse(detector.sample(dt, 0f, Float.POSITIVE_INFINITY, gravity))
+        assertEquals(0, detector.peakCount)
+        assertEquals(1, feed(detector, 3_000L, signal = triple(1_000L, 330L, 330L)).size)
     }
 
-    // ---- 2026-12-19 evening: rebound / damped-ring regressions -----------------------------
+    @Test fun resetDropsThePartialSequenceAndTheFiltersRestartCleanly() {
+        val detector = TapGestureDetector()
+        val kinds = record(detector)
+        feed(detector, 1_500L, signal = knocks(listOf(1_000L, 1_331L), 20f))
+        assertEquals(2, detector.peakCount)
+        detector.reset()
+        assertEquals(0, detector.peakCount)
+        kinds.clear()
+        // After a reset the first sample seeds the filters: constant gravity is not an impulse.
+        var t = 1_500L
+        while (t <= 4_000L) {
+            val a = gravityVector(75f)
+            assertFalse(detector.sample(t, a[0], a[1], a[2]))
+            t += dt
+        }
+        assertTrue(kinds.toString(), kinds.isEmpty())
+    }
 
-    /** Feed raw z samples (gravity 9.8 included) produced by [zAt]; returns trigger times. */
-    private fun feedSignal(detector: TapGestureDetector, until: Long, zAt: (Long) -> Float): List<Long> {
-        val found = mutableListOf<Long>()
+    @Test fun aNonIncreasingTimestampResets() {
+        val detector = TapGestureDetector()
+        val kinds = record(detector)
+        feed(detector, 1_500L, signal = knocks(listOf(1_000L, 1_331L), 20f))
+        assertEquals(2, detector.peakCount)
+        assertFalse(detector.sample(1_400L, 0f, 0f, gravity))
+        assertEquals(0, detector.peakCount)
+        kinds.clear()
+        // Two further knocks cannot complete the sequence the reset dropped.
+        assertTrue(feed(detector, 4_000L, signal = knocks(listOf(2_000L, 2_331L), 20f)).isEmpty())
+    }
+
+    @Test fun constantGravityProducesNoEvents() {
+        val detector = TapGestureDetector()
+        val kinds = record(detector)
+        val still = gravityVector(75f)
         var t = 0L
-        while (t <= until) {
-            if (detector.sample(t, 0f, 0f, zAt(t))) found.add(t)
-            t += 5L
-        }
-        return found
-    }
-
-    /** A tap as a half-sine pulse plus a decaying oscillation (the phone ringing in the hand). */
-    private fun tapWithRing(t0: Long, amp: Float, ringHz: Double = 8.0, ringTauMs: Double = 60.0, pulseMs: Double = 15.0): (Long) -> Float {
-        return { t ->
-            val d = t - t0
-            if (d < 0) 9.8f
-            else if (d <= pulseMs) 9.8f + (amp * kotlin.math.sin(Math.PI * d / pulseMs)).toFloat()
-            else {
-                val decay = kotlin.math.exp(-(d - pulseMs) / ringTauMs)
-                val ring = amp * 0.45 * decay * kotlin.math.sin(2.0 * Math.PI * ringHz * (d - pulseMs) / 1000.0)
-                9.8f + ring.toFloat()
-            }
-        }
-    }
-
-    private fun taps(times: List<Long>, amp: Float, ringHz: Double = 8.0, ringTauMs: Double = 60.0): (Long) -> Float {
-        return { t -> times.sumOf { tapWithRing(it, amp, ringHz, ringTauMs)(t).toDouble() }.toFloat() - (times.size - 1) * 9.8f }
-    }
-
-    @Test fun aSingleTapWithDecayingReboundNeverTriggers() {
-        for (ringTau in listOf(30.0, 60.0, 120.0, 200.0)) {
-            for (ringHz in listOf(5.0, 8.0, 12.0, 20.0)) {
-                val detector = TapGestureDetector()
-                val triggered = feedSignal(detector, 1_500L, tapWithRing(500L, 60f, ringHz, ringTau))
-                assertTrue("single tap ringHz=$ringHz ringTau=$ringTau -> $triggered", triggered.isEmpty())
-            }
-        }
-    }
-
-    @Test fun hardTapReboundDoesNotResetTheSecondAndThirdTap() {
-        // A strong tap used to pull the gravity estimate up, leaving a ~1 m/s² rebound above
-        // the threshold for ~100 ms; the old gap<70 reset then ate the next two taps.
-        for (spacing in listOf(100L, 150L, 200L, 250L, 330L)) {
-            val detector = TapGestureDetector()
-            val triggered = feedSignal(detector, 1_500L, taps(listOf(500L, 500L + spacing, 500L + 2 * spacing), 40f, ringTauMs = 0.1))
-            // The half-sine pulse reaches its first sample above threshold 5 ms after its start.
-            assertEquals("spacing=$spacing", listOf(505L + 2 * spacing), triggered)
-        }
-    }
-
-    @Test fun cleanTripleTapAt100to330msSpacingTriggers() {
-        // A one-sample spike is the cleanest possible tap. Every legal spacing must trigger.
-        for (spacing in listOf(80L, 100L, 120L, 150L, 200L, 250L, 300L, 330L, 350L)) {
-            val detector = TapGestureDetector()
-            val peaks = listOf(500L, 500L + spacing, 500L + 2 * spacing)
-            val triggered = feed(detector, peaks, 1_500L)
-            assertEquals("spacing=$spacing", listOf(peaks.last()), triggered)
-        }
-    }
-
-    @Test fun sustainedHighAccelerationCountsAsOnePeakOnly() {
-        // Holding / pressing the phone hard (above threshold for 300 ms) is not three taps.
-        val detector = TapGestureDetector()
-        val triggered = feedSignal(detector, 1_200L) { t -> if (t in 500L..800L) 25f else 9.8f }
-        assertTrue("sustained press triggered: $triggered", triggered.isEmpty())
-    }
-
-    @Test fun ringingAfterATapDoesNotCreatePhantomTaps() {
-        // The tail of tap 1 stays above threshold for a while. It must be ignored rather than
-        // counting as tap 2; the real tap 2 and tap 3 still complete the sequence.
-        val detector = TapGestureDetector()
-        val signal = taps(listOf(500L, 750L, 1_000L), 60f, ringHz = 8.0, ringTauMs = 40.0)
-        val triggered = feedSignal(detector, 1_600L, signal)
-        assertEquals(listOf(1_005L), triggered)
-    }
-
-    @Test fun twoTapsDoNotTrigger() {
-        for (spacing in listOf(100L, 150L, 250L, 330L)) {
-            val detector = TapGestureDetector()
-            val triggered = feedSignal(detector, 1_200L, taps(listOf(500L, 500L + spacing), 40f, ringTauMs = 40.0))
-            assertTrue("two taps spacing=$spacing -> $triggered", triggered.isEmpty())
-        }
-    }
-
-    @Test fun partialCandidateIsDroppedAfterWindowBeforeALaterTap() {
-        // Two taps, a long pause, then one more tap must not "complete" the old sequence.
-        val detector = TapGestureDetector()
-        val signal = taps(listOf(500L, 600L, 2_000L), 40f, ringTauMs = 40.0)
-        assertTrue(feedSignal(detector, 2_600L, signal).isEmpty())
+        while (t <= 5_000L) { detector.sample(t, still[0], still[1], still[2]); t += dt }
+        assertTrue(kinds.toString(), kinds.isEmpty())
     }
 
     @Test fun diagnosticsEventsExplainATrigger() {
-        val events = mutableListOf<String>()
         val detector = TapGestureDetector()
-        detector.onEvent = { kind, _, _, _, count -> events.add("$kind:$count") }
-        feedSignal(detector, 1_500L, taps(listOf(500L, 600L, 700L), 40f, ringTauMs = 0.1))
-        assertTrue(events.toString(), events.contains("peak:1"))
-        assertTrue(events.toString(), events.contains("peak:2"))
-        assertTrue(events.toString(), events.contains("triggered:3"))
-    }
-
-    // ---- 2026-12-19 late evening: v3 false-trigger data (threshold raised to 2.5) -----------
-
-    /** Single-sample z spike that yields roughly [strength] m/s² of linear acceleration. */
-    private fun spike(strength: Float) = 9.8f + strength
-
-    @Test fun pickupFromTablePeakSequencesDoNotTrigger() {
-        // Peak rings copied from the two v3 diagnostics (花有谱识别诊断-2026-12-19-1/-2.json).
-        // Picking the phone up from a table produced these at 0.83–1.36 m/s² (one at 5.76).
-        val sequences = listOf(
-            listOf(500L to 5.76f, 778L to 1.17f, 1061L to 0.91f),
-            listOf(500L to 0.94f, 603L to 0.83f, 675L to 1.06f),
-            listOf(500L to 1.82f, 650L to 1.13f, 845L to 1.27f),
-            listOf(500L to 1.28f, 700L to 1.44f, 975L to 0.99f),
-        )
-        for (seq in sequences) {
-            val detector = TapGestureDetector()
-            val triggered = feedSignal(detector, 1_600L) { t ->
-                val hit = seq.firstOrNull { it.first == t }
-                if (hit != null) spike(hit.second) else 9.8f
-            }
-            assertTrue("pickup sequence $seq triggered at $triggered", triggered.isEmpty())
-        }
-    }
-
-    @Test fun firmTripleTapStillTriggersAtTheRaisedThreshold() {
-        // A firm tap gives a pulse amplitude around 4–5 m/s² (linear peak ~3.5–4). Three taps
-        // at 150 ms spacing must still be recognised at the new default threshold 2.5.
-        val detector = TapGestureDetector()
-        val triggered = feedSignal(detector, 1_600L, taps(listOf(500L, 650L, 800L), 4.5f, ringTauMs = 40.0))
-        assertEquals(1, triggered.size)
-    }
-
-    @Test fun lightHandlingPeaksBelowNewThresholdAreIgnored() {
-        // 1.2 m/s² bumps used to count as peaks under the old 0.8 threshold; now they do not.
-        val detector = TapGestureDetector()
-        val triggered = feedSignal(detector, 1_600L) { t ->
-            if (t in setOf(500L, 600L, 700L)) spike(1.2f) else 9.8f
-        }
-        assertTrue(triggered.isEmpty())
+        val kinds = record(detector)
+        feed(detector, 3_000L, signal = triple(1_000L, 330L, 330L))
+        assertEquals(listOf("peak", "peak", "peak", "triggered"), kinds)
     }
 }

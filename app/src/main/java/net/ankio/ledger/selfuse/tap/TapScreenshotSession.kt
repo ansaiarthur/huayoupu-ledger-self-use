@@ -162,12 +162,21 @@ object TapScreenshotSession {
         }
         val acceptedAt = acceptedAtElapsedMs
         val runStart = SystemClock.elapsedRealtime()
+        // 「指定应用」gate: only the apps chosen on that page may start a screenshot. Other
+        // apps are refused silently: no feedback, no vibration, no task. The check happens
+        // here (main thread) because it reads the focused window, and before the progress
+        // carrier so an unselected app never sees a hint.
+        val foreground = focusedPackage(service)
+        if (foreground == null || foreground !in app.tapRecognition.packages) {
+            TapGestureMonitor.noteContextRejected(foreground ?: "unknown")
+            return
+        }
         // Show the same progress carrier immediately, before the privacy tree walk can add latency.
         service.showQueuedFeedback("正在获取账单截图…", true, null)
         val target = inspectTarget(service)
         val inspectMs = SystemClock.elapsedRealtime() - runStart
         if (target == null) {
-            TapGestureMonitor.noteInspect("none")
+            TapGestureMonitor.noteInspect("none", foreground)
             feedback(service, "请打开单笔账单详情后，连击手机背面三次")
             return
         }
@@ -176,8 +185,18 @@ object TapScreenshotSession {
             feedback(service, "当前页面可能包含密码或验证码，已取消截图")
             return
         }
+        // The window may have changed between the gate above and the privacy walk.
+        if (target.packageName !in app.tapRecognition.packages) {
+            TapGestureMonitor.noteContextRejected(target.packageName)
+            return
+        }
+        // Passed every gate: record the accepted trigger and buzz the confirmation.
+        TapGestureMonitor.confirmAccepted(service, target.packageName)
         TapGestureMonitor.noteInspect("target", target.packageName)
         val taskId = app.tasks.create(Source.IMAGE, "tap:${target.packageName}")
+        // Bind the trigger's waveform capture to the task, so cleaning up an "invalid bill"
+        // row also removes the raw motion recorded around it.
+        TapGestureMonitor.attachTask(taskId)
         // One read-modify-write for the three creation-time fields; three separate writes of
         // the same row used to cost measurable time immediately after the trigger.
         app.tasks.diagnoseAll(taskId, linkedMapOf(
@@ -230,6 +249,30 @@ object TapScreenshotSession {
         val power = service.getSystemService(PowerManager::class.java)
         val keyguard = service.getSystemService(KeyguardManager::class.java)
         return power?.isInteractive == true && keyguard?.isKeyguardLocked == false
+    }
+
+    /**
+     * Package of the focused (or else active) application window, the same window
+     * inspectTarget() will pick. Null when there is no application window or it cannot be read.
+     */
+    private fun focusedPackage(service: ScreenCaptureService): String? {
+        val windows: List<AccessibilityWindowInfo> = try { service.windows } catch (_: Exception) { return null }
+        try {
+            val candidates = windows.filter {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode
+            }
+            val chosen = candidates.filter { it.isFocused }.maxByOrNull { it.layer }
+                ?: candidates.filter { it.isActive }.maxByOrNull { it.layer }
+                ?: return null
+            val root: AccessibilityNodeInfo = try {
+                if (Build.VERSION.SDK_INT >= 33) chosen.getRoot(0) else chosen.root
+            } catch (_: Exception) { null } ?: return null
+            val name = root.packageName?.toString().orEmpty()
+            root.recycle()
+            return name.takeIf { it.isNotBlank() }
+        } finally {
+            windows.forEach { runCatching { it.recycle() } }
+        }
     }
 
     private fun inspectTarget(service: ScreenCaptureService): Target? {

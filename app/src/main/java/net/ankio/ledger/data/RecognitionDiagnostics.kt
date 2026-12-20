@@ -13,6 +13,10 @@ object RecognitionDiagnostics {
         // covered attempts only appear as toast feedback and never create a task row.
         .put("tapRecognition",net.ankio.ledger.selfuse.tap.TapGestureMonitor.snapshot(app))
         .put("tapEvents",net.ankio.ledger.selfuse.tap.TapGestureMonitor.diagnosticEvents())
+        // One entry per trigger (accepted or refused) with the raw accelerometer waveform
+        // around it: the event ring above has usually rolled over by the time a false
+        // trigger is reported, this has not.
+        .put("tapTriggers",net.ankio.ledger.selfuse.tap.TapGestureMonitor.diagnosticTriggers())
         .put("execution",app.executionLog.snapshot()).toString(2)
     fun permissions(app:net.ankio.ledger.LedgerApp):JSONObject {
         val channels=JSONObject()

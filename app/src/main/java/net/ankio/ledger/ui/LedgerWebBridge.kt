@@ -427,7 +427,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
         checkInput(id in 1..MAX_SAFE_INTEGER,"识别记录编号无效")
         checkInput(app.tasks.exists(id),"识别记录已不存在")
         checkInput(app.tasks.status(id) !in setOf("CAPTURING","RECOGNIZING"),"正在识别，请稍后再删除")
-        app.tasks.delete(id);app.changed();JSONObject().put("ok",true).toString()
+        app.tasks.delete(id)
+        net.ankio.ledger.selfuse.tap.TapGestureMonitor.sweepWaveforms(app)
+        app.changed();JSONObject().put("ok",true).toString()
     } catch(error:Exception) { failure((error as? InvalidInput)?.message?:"删除失败，请重试").toString() }
 
     /**
@@ -466,6 +468,8 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 removedTasks.add(id)
             }
         }
+        // The waveform captured around each removed trigger goes with it.
+        net.ankio.ledger.selfuse.tap.TapGestureMonitor.sweepWaveforms(app)
         app.changed()
         JSONObject().put("ok",true).put("records",removedRecords.size).put("tasks",removedTasks.size)
             .put("total",removedRecords.size+removedTasks.size).toString()
@@ -677,6 +681,40 @@ class LedgerWebBridge(private val activity: MainActivity) {
         app.changed()
         JSONObject().put("ok", true).put("sensitivity", app.tapRecognition.sensitivity).toString()
     } catch (e: Exception) { failure("灵敏度设置保存失败，请重试").toString() }
+
+    /** Apps in which back-tap recognition may respond, plus every launchable app to choose from. */
+    @JavascriptInterface
+    fun tapApps(): String = try {
+        val apps = net.ankio.ledger.selfuse.tap.TapApps.launchable(activity.packageManager, app.packageName)
+        val installed = apps.map { it.packageName }.toSet()
+        JSONObject().put("ok", true)
+            .put("defaults", org.json.JSONArray(net.ankio.ledger.selfuse.tap.TapRecognitionSettings.DEFAULT_PACKAGES.toList()))
+            .put("selected", org.json.JSONArray(app.tapRecognition.packages.filter { it in installed }.toList()))
+            .put("apps", org.json.JSONArray().apply {
+                apps.forEach { put(org.json.JSONObject().put("packageName", it.packageName).put("label", it.label).put("system", it.system)) }
+            }).toString()
+    } catch (_: Exception) { failure("应用列表读取失败，请重试").toString() }
+
+    /** Small icon as a PNG data URL for one app; "" when it cannot be produced. */
+    @JavascriptInterface
+    fun tapAppIcon(packageName: String): String = try {
+        net.ankio.ledger.selfuse.tap.TapApps.iconDataUrl(activity.packageManager, packageName.take(256)) ?: ""
+    } catch (_: Exception) { "" }
+
+    /** Replaces the「指定应用」selection; the array must only name launchable installed apps. */
+    @JavascriptInterface
+    fun setTapPackages(json: String): String = try {
+        checkInput(json.length <= MAX_INPUT_LENGTH, "应用列表过大")
+        val array = org.json.JSONArray(json)
+        checkInput(array.length() <= net.ankio.ledger.selfuse.tap.TapRecognitionSettings.MAX_PACKAGES, "最多选择 ${net.ankio.ledger.selfuse.tap.TapRecognitionSettings.MAX_PACKAGES} 个应用")
+        val names = (0 until array.length()).map { index -> array.getString(index) }
+        checkInput(names.all(net.ankio.ledger.selfuse.tap.TapApps::validPackageName), "应用标识无效")
+        val launchable = net.ankio.ledger.selfuse.tap.TapApps.launchable(activity.packageManager, app.packageName).map { it.packageName }.toSet()
+        checkInput(names.all { it in launchable }, "应用未安装或不支持")
+        app.tapRecognition.packages = names.toSet()
+        app.changed()
+        JSONObject().put("ok", true).put("selected", org.json.JSONArray(names)).toString()
+    } catch (error: Exception) { failure((error as? InvalidInput)?.message ?: "应用设置失败，请重试").toString() }
 
     @JavascriptInterface
     fun configureWechatAuto()=onMain { activity.configureWechatAuto() }

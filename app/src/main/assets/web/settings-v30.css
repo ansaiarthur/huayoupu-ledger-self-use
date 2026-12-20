@@ -40,7 +40,7 @@
 #settings .tap-sensitivity output{min-width:22px;text-align:center;font-size:12px;color:#4a6384}
 #settings .tap-strength{margin-left:auto;font-size:11px;color:#617e9d}
 .large-text #settings .tap-sensitivity{flex-wrap:wrap}
-#settings .account-preferences{flex:.8 0 159px;display:flex;flex-direction:column;margin:0;padding:0 16px;overflow:visible}
+#settings .account-preferences{flex:.8 0 212px;display:flex;flex-direction:column;margin:0;padding:0 16px;overflow:visible}
 #settings .account-preferences>button{flex:1;display:flex;align-items:center;gap:14px;min-height:53px;width:100%;padding:14px 0;font-size:14px;text-align:left;border-bottom:1px solid #e9edf3;border-radius:0;background:none}
 #settings .account-preferences>button:last-child{border:0}
 #settings .account-preferences i{color:#21a38a;width:23px;font-size:21px;text-align:center;flex:none}
@@ -48,10 +48,14 @@
 #settings .account-preferences #engine-provider{margin-left:auto;font-size:12px;color:#718096;max-width:44%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #settings .account-preferences .chevron{color:#8297a8;margin-left:auto;font-size:20px}
 #settings .account-preferences #engine-provider+.chevron{margin-left:0}
+/* 指定应用 summary: same hint style as the retired #engine-provider. */
+#settings .account-preferences #tap-apps-summary{margin-left:auto;font-size:12px;color:#718096;max-width:44%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#settings .account-preferences #tap-apps-summary+.chevron{margin-left:0}
 #settings .about-app{flex:none;margin:-5px 0 -7px;min-height:36px;font-size:11px;color:#718096;padding:7px;align-self:center}
-@media(max-height:780px){.native-app #settings.mobile-active{gap:10px;padding:16px 14px 88px}#settings .payment-settings{padding:13px}#settings .payment-app{padding:9px 7px}#settings>.shake{padding:16px 10px 9px}#settings .shake h2{font-size:20px;margin-bottom:7px}#settings .shake>p{margin-bottom:10px;font-size:11px}#settings .shake .steps{padding:8px 2px}#settings .step{font-size:11px}#settings .step b{width:22px;height:22px;margin-bottom:4px;font-size:14px}#settings .shake-runtime{margin-top:3px;min-height:32px}#settings .account-preferences{flex-basis:150px}#settings .account-preferences>button{padding:9px 0;min-height:50px}}
+@media(max-height:780px){.native-app #settings.mobile-active{gap:10px;padding:16px 14px 88px}#settings .payment-settings{padding:13px}#settings .payment-app{padding:9px 7px}#settings>.shake{padding:16px 10px 9px}#settings .shake h2{font-size:20px;margin-bottom:7px}#settings .shake>p{margin-bottom:10px;font-size:11px}#settings .shake .steps{padding:8px 2px}#settings .step{font-size:11px}#settings .step b{width:22px;height:22px;margin-bottom:4px;font-size:14px}#settings .shake-runtime{margin-top:3px;min-height:32px}#settings .account-preferences{flex-basis:200px}#settings .account-preferences>button{padding:9px 0;min-height:50px}}
 @media(max-width:360px){#settings .payment-app{gap:5px;font-size:12px;padding-left:6px;padding-right:6px}#settings .payment-logo{width:27px;height:27px;flex-basis:27px}#settings .payment-logo.wechat svg{width:25px;height:25px}#settings .payment-logo.payment-alipay{font-size:18px}#settings .payment-app .switch{width:38px;height:24px}#settings .payment-app .switch:after{width:18px;height:18px}#settings .payment-app .switch[aria-checked=true]:after{transform:translateX(14px)}#settings .shake-illustration{width:78px;height:74px}#settings .shake h2{font-size:19px;gap:8px}}
 .large-text #settings .payment-apps{flex-direction:column}.large-text #settings>.shake{flex-basis:auto;}.large-text #settings .shake-illustration{opacity:.45}.large-text #settings .shake>p{max-width:100%}.large-text #settings .shake-illustration{display:none}.large-text #settings .account-preferences #engine-provider{max-width:40%}
+.large-text #settings .account-preferences #tap-apps-summary{max-width:40%}
 @media(orientation:landscape){.native-app #settings.mobile-active{max-width:650px}#settings>.shake{flex-grow:0}#settings .account-preferences{flex-grow:0}}
 @media(prefers-reduced-motion:reduce){#settings .switch:after{transition:none}}
 /* Fit the full page above navigation on regular phones; keep scrolling on smaller displays. */
@@ -63,10 +67,10 @@
 #settings .payment-settings>p{margin-bottom:8px}
 #settings .payment-settings .payment-note{margin:7px 0 0}
 #settings>.shake{}
-#settings .account-preferences{flex-basis:150px}
+#settings .account-preferences{flex-basis:200px}
 #settings .account-preferences>button{min-height:50px}
 #settings .about-app{min-height:32px}
-@media(max-height:780px){.native-app #settings.mobile-active{gap:8px;padding:14px 14px 88px}#settings .payment-settings{padding:12px}#settings .payment-app{padding:8px 7px}#settings>.shake{padding:14px 10px 7px}#settings .shake-illustration{width:84px;height:80px}#settings .shake>p{line-height:1.65;margin-bottom:8px}#settings .account-preferences{flex-basis:144px}#settings .account-preferences>button{min-height:48px}#settings .about-app{margin:-3px 0 -6px}}
+@media(max-height:780px){.native-app #settings.mobile-active{gap:8px;padding:14px 14px 88px}#settings .payment-settings{padding:12px}#settings .payment-app{padding:8px 7px}#settings>.shake{padding:14px 10px 7px}#settings .shake-illustration{width:84px;height:80px}#settings .shake>p{line-height:1.65;margin-bottom:8px}#settings .account-preferences{flex-basis:192px}#settings .account-preferences>button{min-height:48px}#settings .about-app{margin:-3px 0 -6px}}
 @media(max-height:700px){#settings>.shake{flex-grow:0}#settings .account-preferences{flex-grow:0}}
 /* Android 11 WebView lacks flex gap. Use explicit spacing for the new settings layout. */
 .native-app #settings.mobile-active{gap:0}
@@ -76,6 +80,7 @@
 #settings .payment-logo{margin-right:7px}
 #settings .account-preferences>button>i{margin-right:14px}
 #settings .account-preferences #engine-provider+.chevron{margin-left:14px}
+#settings .account-preferences #tap-apps-summary+.chevron{margin-left:14px}
 #settings .about-app{margin-top:5px}
 @media(max-height:780px){#settings>.payment-settings,#settings>.shake,#settings>.account-preferences{margin-top:8px}#settings .about-app{margin-top:5px}}
 .large-text #settings .payment-app+.payment-app{margin-left:0;margin-top:8px}
@@ -98,7 +103,7 @@
 #settings .shake-runtime{flex:none;min-height:48px;margin:4px 0 0;padding:8px 4px;line-height:1.5}
 #settings .shake-runtime .permission{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
 #settings .shake-runtime .chevron{flex:none;margin-left:8px}
-/* The preferences card contains two compact rows, rather than three stretched rows. */
+/* The preferences card contains four compact rows, rather than stretched rows. */
 #settings .account-preferences{flex:0 0 auto}
 #settings .account-preferences>button{flex:none;min-height:48px;padding:8px 0}
 @media(max-height:700px){
@@ -123,3 +128,38 @@
 }
 
 @media(max-width:360px){#settings .shake>p,.large-text #settings .shake>p{max-width:calc(100% - 80px)}}
+
+/* 指定应用 sheet: app chips, picker rows and search. Margins replace flex gap for the Android 11 WebView. */
+#sheet .tap-apps-sheet>.sheet-copy{margin:0 0 14px}
+#sheet .tap-apps-group+.tap-apps-group{margin-top:16px}
+#sheet .tap-apps-group>h3{font-size:13px;font-weight:600;color:#4a6384;margin:0 0 4px}
+#sheet .tap-app-chips{display:flex;flex-wrap:wrap;align-items:center;margin:-6px}
+#sheet .tap-app-chip{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:80px;min-height:84px;margin:6px;padding:9px 8px 7px;border-radius:16px;background:#eef3f8;color:inherit;font-size:11px;line-height:1.3}
+#sheet .tap-app-chip[aria-pressed=false],#sheet .tap-app-chip:disabled{opacity:.55}
+#sheet .tap-app-icon{position:relative;display:flex;align-items:center;justify-content:center;width:44px;height:44px;flex:none}
+#sheet .tap-app-chip .tap-app-icon{margin-bottom:6px}
+#sheet .tap-app-chip[aria-pressed=true] .tap-app-icon{border-radius:12px;box-shadow:0 0 0 2px #f9fcfb,0 0 0 4px #21a38a}
+#sheet .tap-app-placeholder{display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:#dfe8f0;color:#7b8da1;font-size:20px}
+#sheet .tap-app-icon>img{display:block;width:44px;height:44px;border-radius:12px;object-fit:cover}
+#sheet .tap-app-badge,#sheet .tap-app-remove{position:absolute;display:flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:#21a38a;color:#fff;font-size:9px;border:2px solid #f9fcfb}
+#sheet .tap-app-badge{right:-5px;bottom:-5px}
+#sheet .tap-app-remove{right:-6px;top:-6px;background:#c9d4df}
+#sheet .tap-app-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sheet .tap-app-name>small{display:block;margin-top:2px;font-size:10px;color:#9aa6b5}
+#sheet .tap-app-add{display:flex;align-items:center;justify-content:center;width:60px;height:60px;margin:6px 6px 6px 4px;border-radius:50%;border:1.5px dashed #21a38a;background:#fff;color:#21a38a;font-size:20px}
+#sheet .tap-apps-warning{display:flex;align-items:flex-start;margin:16px 0 0;padding:10px 12px;border-radius:12px;background:#fff4df;color:#805d27;font-size:12px;line-height:1.6}
+#sheet .tap-apps-warning>i{margin:3px 8px 0 0}
+#sheet .tap-apps-note{margin:12px 0 0;font-size:11px;color:#718096;line-height:1.6}
+#sheet .tap-apps-search{display:flex;align-items:center;margin:0 0 4px}
+#sheet .tap-apps-back{display:flex;align-items:center;justify-content:center;width:44px;height:44px;margin-right:6px;border-radius:50%;background:#edf1f6;color:#4a6384;font-size:18px;flex:none}
+#sheet .tap-apps-input{flex:1;min-width:0;min-height:44px;margin:0;padding:0 14px;border:1px solid #e0e6ec;border-radius:12px;background:#f4f7fa;color:inherit;font-size:14px}
+#sheet .tap-apps-input::placeholder{color:#9aa6b5}
+#sheet .tap-app-caption{margin:14px 0 2px;font-size:12px;font-weight:600;color:#718096}
+#sheet .tap-app-row{display:flex;align-items:center;width:100%;min-height:60px;padding:8px 0;text-align:left;border-bottom:1px solid #e9edf3;color:inherit}
+#sheet .tap-app-row .tap-app-icon{margin-right:12px}
+#sheet .tap-app-text{flex:1;min-width:0}
+#sheet .tap-app-text>b{display:block;font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sheet .tap-app-text>small{display:block;font-size:11px;color:#718096;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sheet .tap-app-check{margin-left:10px;color:#21a38a;font-size:16px;visibility:hidden;flex:none}
+#sheet .tap-app-row[aria-pressed=true] .tap-app-check{visibility:visible}
+#sheet .tap-apps-empty{margin:0;padding:24px 0;text-align:center;font-size:13px;color:#718096}
